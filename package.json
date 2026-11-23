@@ -103,9 +103,47 @@
                 "category": "Stride"
             },
             {
-                "command": "stride.buildAndFlash",
-                "title": "Stride: Build and Flash / Run (Future)",
+                "command": "stride.build",
+                "title": "Stride: Build",
                 "category": "Stride"
+            },
+            {
+                "command": "stride.buildAndFlash",
+                "title": "Stride: Build and Flash",
+                "category": "Stride"
+            },
+            {
+                "command": "stride.run",
+                "title": "Stride: Run",
+                "category": "Stride"
+            },
+            {
+                "command": "stride.selectPort",
+                "title": "Stride: Select Serial Port / Target",
+                "category": "Stride"
+            }
+        ],
+        "taskDefinitions": [
+            {
+                "type": "stride",
+                "required": [
+                    "command"
+                ],
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "enum": [
+                            "build",
+                            "flash",
+                            "run"
+                        ],
+                        "description": "The Stride CLI command to run."
+                    },
+                    "file": {
+                        "type": "string",
+                        "description": "Path to the .stride file."
+                    }
+                }
             }
         ],
         "menus": {
@@ -119,6 +157,21 @@
                     "command": "stride.runTest",
                     "when": "resourceLangId == stride",
                     "group": "navigation@2"
+                },
+                {
+                    "command": "stride.build",
+                    "when": "resourceLangId == stride",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "stride.buildAndFlash",
+                    "when": "resourceLangId == stride",
+                    "group": "navigation@4"
+                },
+                {
+                    "command": "stride.run",
+                    "when": "resourceLangId == stride",
+                    "group": "navigation@5"
                 }
             ],
             "editor/context": [
@@ -133,9 +186,24 @@
                     "group": "stride@2"
                 },
                 {
-                    "command": "stride.buildAndFlash",
+                    "command": "stride.build",
                     "when": "resourceLangId == stride",
                     "group": "stride@3"
+                },
+                {
+                    "command": "stride.buildAndFlash",
+                    "when": "resourceLangId == stride",
+                    "group": "stride@4"
+                },
+                {
+                    "command": "stride.run",
+                    "when": "resourceLangId == stride",
+                    "group": "stride@5"
+                },
+                {
+                    "command": "stride.selectPort",
+                    "when": "resourceLangId == stride",
+                    "group": "stride@6"
                 }
             ]
         },
@@ -172,12 +240,12 @@
                         }
                     },
                     {
-                        "label": "Stride: Build and Flash / Run (Future)",
-                        "description": "Build and flash/run Stride program on target hardware (Future feature)",
+                        "label": "Stride: Build and Flash / Run",
+                        "description": "Build and flash/run Stride program on target hardware via stride flash",
                         "body": {
                             "type": "stride",
                             "request": "launch",
-                            "name": "Stride: Build and Flash / Run (Future)",
+                            "name": "Stride: Build and Flash / Run",
                             "mode": "flash",
                             "file": "${file}"
                         }
@@ -192,6 +260,11 @@
                     "type": "string",
                     "default": "",
                     "description": "Path to the Stride Language Server binary (stride-lsp.exe)."
+                },
+                "stride.stridePath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Path to the Stride CLI driver binary (stride.exe). If empty, auto-discovery is used."
                 },
                 "stride.stridecPath": {
                     "type": "string",
@@ -246,6 +319,16 @@
                     "type": "boolean",
                     "default": false,
                     "description": "Disable declared default features during Stride compilation (passed to stridec via --no-default-features)."
+                },
+                "stride.serialPort": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Serial port for flashing target hardware (passed to stride flash via --port). Auto-detected if empty."
+                },
+                "stride.boardOverride": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Override target hardware board declared in 'use <System> on <Board>' (passed to stride / stridec via --boardOverride)."
                 }
             }
         }

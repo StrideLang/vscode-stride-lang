@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as fs from 'fs';
+import * as cp from 'child_process';
 import {
     workspace,
     ExtensionContext,
@@ -38,7 +39,12 @@ import {
     ProviderResult,
     Terminal,
     commands,
-    QuickPickItem
+    QuickPickItem,
+    tasks,
+    Task,
+    TaskProvider,
+    TaskScope,
+    ShellExecution
 } from 'vscode';
 import {
     LanguageClient,
@@ -5213,6 +5219,72 @@ function buildCommandLine(executable: string, args: (string | undefined)[]): str
     return `${quotedExe} ${formattedArgs}`;
 }
 
+function findStrideCompiler(): string {
+    return findExecutable('stridec', 'stridecPath', 'STRIDEC_PATH', [
+        'build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Release/compiler/stridec.exe',
+        'build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Debug/compiler/stridec.exe',
+        'Stride/build/bin/stridec.exe',
+        'Stride/build/compiler/stridec.exe',
+        'build/bin/stridec.exe',
+        'build/compiler/stridec.exe',
+        'compiler/stridec.exe',
+        'bin/stridec.exe'
+    ]);
+}
+
+function findStrideCli(): string {
+    const exeName = process.platform === 'win32' ? 'stride.exe' : 'stride';
+    const found = findExecutable('stride', 'stridePath', 'STRIDE_PATH', [
+        `build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Release/stridelang/${exeName}`,
+        `build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Debug/stridelang/${exeName}`,
+        `Stride/build/bin/${exeName}`,
+        `Stride/build/stridelang/${exeName}`,
+        `build/bin/${exeName}`,
+        `build/stridelang/${exeName}`,
+        `stridelang/${exeName}`,
+        `bin/${exeName}`
+    ]);
+    if (found !== 'stride') {
+        return found;
+    }
+
+    const compiler = findStrideCompiler();
+    if (compiler !== 'stridec') {
+        const sibling = path.join(path.dirname(compiler), exeName);
+        if (fs.existsSync(sibling)) {
+            return sibling;
+        }
+    }
+
+    return 'stride';
+}
+
+function appendStrideFeatureArgs(extraArgs: string[], config: DebugConfiguration): void {
+    const strideConfig = workspace.getConfiguration('stride');
+    const configuredFeatures = (config.features && Array.isArray(config.features))
+        ? config.features
+        : strideConfig.get<string[]>('features');
+    if (configuredFeatures && Array.isArray(configuredFeatures)) {
+        for (const f of configuredFeatures) {
+            extraArgs.push('-D', f);
+        }
+    }
+    const configuredDisabledFeatures = (config.disabledFeatures && Array.isArray(config.disabledFeatures))
+        ? config.disabledFeatures
+        : strideConfig.get<string[]>('disabledFeatures');
+    if (configuredDisabledFeatures && Array.isArray(configuredDisabledFeatures)) {
+        for (const f of configuredDisabledFeatures) {
+            extraArgs.push('--no-feature', f);
+        }
+    }
+    const configuredNoDefault = config.noDefaultFeatures !== undefined
+        ? config.noDefaultFeatures
+        : strideConfig.get<boolean>('noDefaultFeatures');
+    if (configuredNoDefault) {
+        extraArgs.push('--no-default-features');
+    }
+}
+
 async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?: Uri): Promise<void> {
     let activeDoc = window.activeTextEditor?.document;
     if (targetUri) {
@@ -5267,14 +5339,7 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
         const cmd = buildCommandLine(testRunner, [filePath, ...extraArgs]);
         terminal.sendText(cmd);
     } else if (mode === 'compile') {
-        const compiler = findExecutable('stridec', 'stridecPath', 'STRIDEC_PATH', [
-            'build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Release/compiler/stridec.exe',
-            'build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Debug/compiler/stridec.exe',
-            'Stride/build/compiler/stridec.exe',
-            'build/compiler/stridec.exe',
-            'compiler/stridec.exe',
-            'bin/stridec.exe'
-        ]);
+        const compiler = findStrideCompiler();
         const terminal = getOrCreateTerminal('Stride: Compile');
         terminal.show();
 
@@ -5288,28 +5353,7 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
             extraArgs.push(`--strideroot=${effectiveStrideroot}`);
         }
 
-        const configuredFeatures = (config.features && Array.isArray(config.features))
-            ? config.features
-            : workspace.getConfiguration('stride').get<string[]>('features');
-        if (configuredFeatures && Array.isArray(configuredFeatures)) {
-            for (const f of configuredFeatures) {
-                extraArgs.push('-D', f);
-            }
-        }
-        const configuredDisabledFeatures = (config.disabledFeatures && Array.isArray(config.disabledFeatures))
-            ? config.disabledFeatures
-            : workspace.getConfiguration('stride').get<string[]>('disabledFeatures');
-        if (configuredDisabledFeatures && Array.isArray(configuredDisabledFeatures)) {
-            for (const f of configuredDisabledFeatures) {
-                extraArgs.push('--no-feature', f);
-            }
-        }
-        const configuredNoDefault = config.noDefaultFeatures !== undefined
-            ? config.noDefaultFeatures
-            : workspace.getConfiguration('stride').get<boolean>('noDefaultFeatures');
-        if (configuredNoDefault) {
-            extraArgs.push('--no-default-features');
-        }
+        appendStrideFeatureArgs(extraArgs, config);
 
         if (config.args && Array.isArray(config.args)) {
             extraArgs.push(...config.args);
@@ -5317,66 +5361,50 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
 
         const cmd = buildCommandLine(compiler, extraArgs);
         terminal.sendText(cmd);
-    } else if (mode === 'flash') {
-        const compiler = findExecutable('stridec', 'stridecPath', 'STRIDEC_PATH', [
-            'build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Release/compiler/stridec.exe',
-            'build-Stride-Desktop_Qt_6_5_1_MSVC2019_64bit-Debug/compiler/stridec.exe',
-            'Stride/build/compiler/stridec.exe',
-            'build/compiler/stridec.exe',
-            'compiler/stridec.exe',
-            'bin/stridec.exe'
-        ]);
-        const terminal = getOrCreateTerminal('Stride: Flash');
+    } else if (mode === 'build' || mode === 'flash' || mode === 'run') {
+        const strideCli = findStrideCli();
+        const subcmd = mode;
+        const termTitle = mode === 'build' ? 'Stride: Build' : (mode === 'run' ? 'Stride: Run' : 'Stride: Flash');
+        const terminal = getOrCreateTerminal(termTitle);
         terminal.show();
 
-        const defaultOut = `${path.join(path.dirname(filePath), path.parse(filePath).name)}.o`;
-        const defaultHdr = `${path.join(path.dirname(filePath), path.parse(filePath).name)}.h`;
-        const outFile = config.output ? expandVariables(config.output, filePath, wsFolder) : defaultOut;
-        const hdrFile = config.header ? expandVariables(config.header, filePath, wsFolder) : defaultHdr;
-
-        const extraArgs: string[] = ['-c', filePath, '-o', outFile, `--emit-header=${hdrFile}`];
+        const extraArgs: string[] = [subcmd, filePath];
+        if (config.output) {
+            const outFile = expandVariables(config.output, filePath, wsFolder);
+            extraArgs.push('-o', outFile);
+        }
         if (effectiveStrideroot) {
             extraArgs.push(`--strideroot=${effectiveStrideroot}`);
         }
 
-        const configuredFeatures = (config.features && Array.isArray(config.features))
-            ? config.features
-            : workspace.getConfiguration('stride').get<string[]>('features');
-        if (configuredFeatures && Array.isArray(configuredFeatures)) {
-            for (const f of configuredFeatures) {
-                extraArgs.push('-D', f);
-            }
+        const strideConfig = workspace.getConfiguration('stride');
+        const boardOverride = config.boardOverride || strideConfig.get<string>('boardOverride');
+        if (boardOverride && typeof boardOverride === 'string' && boardOverride.trim().length > 0) {
+            extraArgs.push(`--boardOverride=${boardOverride.trim()}`);
         }
-        const configuredDisabledFeatures = (config.disabledFeatures && Array.isArray(config.disabledFeatures))
-            ? config.disabledFeatures
-            : workspace.getConfiguration('stride').get<string[]>('disabledFeatures');
-        if (configuredDisabledFeatures && Array.isArray(configuredDisabledFeatures)) {
-            for (const f of configuredDisabledFeatures) {
-                extraArgs.push('--no-feature', f);
-            }
-        }
-        const configuredNoDefault = config.noDefaultFeatures !== undefined
-            ? config.noDefaultFeatures
-            : workspace.getConfiguration('stride').get<boolean>('noDefaultFeatures');
-        if (configuredNoDefault) {
-            extraArgs.push('--no-default-features');
-        }
-        const cmd = buildCommandLine(compiler, extraArgs);
-        terminal.sendText(cmd);
 
-        const flashNotice = 'Target binary compiled. Hardware flash / run is designated as a future capability and will be supported in an upcoming release.';
-        terminal.sendText(process.platform === 'win32'
-            ? `Write-Host "${flashNotice}" -ForegroundColor Cyan`
-            : `echo "${flashNotice}"`
-        );
-        window.showInformationMessage(`Target build generated for ${path.basename(filePath)}. Device flash/run is designated as a future feature.`);
+        if (mode === 'flash' || mode === 'run') {
+            const serialPort = config.port || strideConfig.get<string>('serialPort');
+            if (serialPort && typeof serialPort === 'string' && serialPort.trim().length > 0) {
+                extraArgs.push(`--port=${serialPort.trim()}`);
+            }
+        }
+
+        appendStrideFeatureArgs(extraArgs, config);
+
+        if (config.args && Array.isArray(config.args)) {
+            extraArgs.push(...config.args);
+        }
+
+        const cmd = buildCommandLine(strideCli, extraArgs);
+        terminal.sendText(cmd);
     } else {
         window.showErrorMessage(`Unknown Stride execution mode: ${mode}`);
     }
 }
 
 interface StrideQuickPickItem extends QuickPickItem {
-    mode: 'test' | 'compile' | 'flash';
+    mode: 'test' | 'compile' | 'build' | 'flash' | 'run';
 }
 
 class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
@@ -5401,7 +5429,7 @@ class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
             {
                 type: 'stride',
                 request: 'launch',
-                name: 'Stride: Build and Flash / Run (Future)',
+                name: 'Stride: Build and Flash / Run',
                 mode: 'flash',
                 file: '${file}'
             }
@@ -5424,9 +5452,19 @@ class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
                         mode: 'compile'
                     },
                     {
-                        label: '$(zap) Stride: Build and Flash / Run (Future)',
-                        description: 'Compile and prepare hardware upload',
+                        label: '$(tools) Stride: Build',
+                        description: 'Build board firmware or desktop target via stride build',
+                        mode: 'build'
+                    },
+                    {
+                        label: '$(zap) Stride: Build and Flash',
+                        description: 'Build and upload firmware to target hardware via stride flash',
                         mode: 'flash'
+                    },
+                    {
+                        label: '$(play) Stride: Run',
+                        description: 'Build and run desktop target or flash & monitor board via stride run',
+                        mode: 'run'
                     }
                 ];
 
@@ -5443,7 +5481,7 @@ class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
                 config.name = selected.label;
                 config.mode = selected.mode;
                 config.file = '${file}';
-                if (selected.mode === 'compile' || selected.mode === 'flash') {
+                if (selected.mode === 'compile') {
                     config.output = '${fileDirname}/${fileBasenameNoExtension}.o';
                     config.header = '${fileDirname}/${fileBasenameNoExtension}.h';
                 }
@@ -5485,14 +5523,103 @@ function registerDebugAndExecutionCommands(context: ExtensionContext): void {
                 header: '${fileDirname}/${fileBasenameNoExtension}.h'
             }, uri);
         }),
+        commands.registerCommand('stride.build', async (uri?: Uri) => {
+            await executeStrideLaunchConfig({
+                type: 'stride',
+                request: 'launch',
+                name: 'Stride: Build',
+                mode: 'build',
+                file: '${file}'
+            }, uri);
+        }),
         commands.registerCommand('stride.buildAndFlash', async (uri?: Uri) => {
             await executeStrideLaunchConfig({
                 type: 'stride',
                 request: 'launch',
-                name: 'Stride: Build and Flash / Run (Future)',
+                name: 'Stride: Build and Flash',
                 mode: 'flash',
                 file: '${file}'
             }, uri);
+        }),
+        commands.registerCommand('stride.run', async (uri?: Uri) => {
+            await executeStrideLaunchConfig({
+                type: 'stride',
+                request: 'launch',
+                name: 'Stride: Run',
+                mode: 'run',
+                file: '${file}'
+            }, uri);
+        }),
+        commands.registerCommand('stride.selectPort', async () => {
+            const strideCli = findStrideCli();
+            cp.execFile(strideCli, ['devices', '--json'], async (err, stdout) => {
+                if (err) {
+                    window.showErrorMessage(`Failed to enumerate Stride devices: ${err.message}`);
+                    return;
+                }
+                try {
+                    const parsed = JSON.parse(stdout);
+                    const items: QuickPickItem[] = [
+                        { label: '$(close) Auto-detect', description: 'Clear manual port selection' }
+                    ];
+                    if (Array.isArray(parsed.devices)) {
+                        for (const d of parsed.devices) {
+                            if (d.kind === 'serial') {
+                                items.push({
+                                    label: d.port,
+                                    description: d.vidPid ? `USB ${d.vidPid}` : 'Serial device'
+                                });
+                            }
+                        }
+                    }
+                    const picked = await window.showQuickPick(items, {
+                        placeHolder: 'Select serial port for Stride flash / run'
+                    });
+                    if (!picked) {
+                        return;
+                    }
+                    const value = picked.label.includes('Auto-detect') ? '' : picked.label;
+                    await workspace.getConfiguration('stride').update('serialPort', value, true);
+                    window.showInformationMessage(value ? `Stride serial port set to ${value}` : 'Stride serial port set to auto-detect');
+                } catch (parseErr: any) {
+                    window.showErrorMessage(`Invalid JSON from stride devices: ${parseErr?.message || parseErr}`);
+                }
+            });
+        }),
+        tasks.registerTaskProvider('stride', {
+            provideTasks(): Task[] {
+                const strideCli = findStrideCli();
+                const defs: Array<{ command: 'build' | 'flash' | 'run'; label: string }> = [
+                    { command: 'build', label: 'Stride: Build' },
+                    { command: 'flash', label: 'Stride: Flash' },
+                    { command: 'run', label: 'Stride: Run' }
+                ];
+                return defs.map(d => {
+                    const task = new Task(
+                        { type: 'stride', command: d.command, file: '${file}' },
+                        TaskScope.Workspace,
+                        d.label,
+                        'stride',
+                        new ShellExecution(strideCli, [d.command, '${file}'])
+                    );
+                    return task;
+                });
+            },
+            resolveTask(task: Task): Task | undefined {
+                const cmd = task.definition.command;
+                const file = task.definition.file || '${file}';
+                if (cmd === 'build' || cmd === 'flash' || cmd === 'run') {
+                    const strideCli = findStrideCli();
+                    return new Task(
+                        task.definition,
+                        task.scope ?? TaskScope.Workspace,
+                        `Stride: ${cmd}`,
+                        'stride',
+                        new ShellExecution(strideCli, [cmd, file])
+                    );
+                }
+                return undefined;
+            }
         })
     );
 }
