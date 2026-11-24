@@ -19,6 +19,7 @@
     "scripts": {
         "vscode:prepublish": "npm run compile",
         "compile": "tsc -p ./",
+        "build:server": "cmake -S server -B server/build && cmake --build server/build --config Release",
         "watch": "tsc -watch -p ./",
         "package": "vsce package"
     },
@@ -121,6 +122,26 @@
                 "command": "stride.selectPort",
                 "title": "Stride: Select Serial Port / Target",
                 "category": "Stride"
+            },
+            {
+                "command": "stride.createTasksFile",
+                "title": "Stride: Create tasks.json for Variants",
+                "category": "Stride"
+            },
+            {
+                "command": "stride.selectUploadMethod",
+                "title": "Stride: Select Upload / Flash Method",
+                "category": "Stride"
+            },
+            {
+                "command": "stride.selectVariant",
+                "title": "Stride: Select Variant",
+                "category": "Stride"
+            },
+            {
+                "command": "stride.selectUploadMethod",
+                "title": "Stride: Select Upload Method (Probe / USB)",
+                "category": "Stride"
             }
         ],
         "taskDefinitions": [
@@ -142,6 +163,37 @@
                     "file": {
                         "type": "string",
                         "description": "Path to the .stride file."
+                    },
+                    "features": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "description": "Feature toggles or variants to enable (passed via -D)."
+                    },
+                    "boardOverride": {
+                        "type": "string",
+                        "description": "Override target hardware board (passed via --boardOverride)."
+                    },
+                    "probe": {
+                        "type": "boolean",
+                        "description": "Flash using the board's debug probe (--probe)."
+                    },
+                    "uploadMethod": {
+                        "type": "string",
+                        "enum": [
+                            "auto",
+                            "picotool",
+                            "openocd",
+                            "probe-rs",
+                            "avrdude",
+                            "arduino-cli"
+                        ],
+                        "description": "Override board upload method (--upload-method)."
+                    },
+                    "probeInterface": {
+                        "type": "string",
+                        "description": "Override OpenOCD probe interface config (--probe-interface)."
                     }
                 }
             }
@@ -204,6 +256,11 @@
                     "command": "stride.selectPort",
                     "when": "resourceLangId == stride",
                     "group": "stride@6"
+                },
+                {
+                    "command": "stride.selectUploadMethod",
+                    "when": "resourceLangId == stride",
+                    "group": "stride@7"
                 }
             ]
         },
@@ -299,27 +356,6 @@
                     "default": "off",
                     "description": "Traces the communication between VS Code and the Stride language server."
                 },
-                "stride.features": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    },
-                    "default": [],
-                    "description": "List of enabled features or variants for Stride compilation (passed to stridec via -D)."
-                },
-                "stride.disabledFeatures": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    },
-                    "default": [],
-                    "description": "List of explicitly disabled features or variants for Stride compilation (passed to stridec via --no-feature)."
-                },
-                "stride.noDefaultFeatures": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Disable declared default features during Stride compilation (passed to stridec via --no-default-features)."
-                },
                 "stride.serialPort": {
                     "type": "string",
                     "default": "",
@@ -329,6 +365,29 @@
                     "type": "string",
                     "default": "",
                     "description": "Override target hardware board declared in 'use <System> on <Board>' (passed to stride / stridec via --boardOverride)."
+                },
+                "stride.uploadMethod": {
+                    "type": "string",
+                    "enum": [
+                        "auto",
+                        "picotool",
+                        "openocd",
+                        "probe-rs",
+                        "avrdude",
+                        "arduino-cli"
+                    ],
+                    "default": "auto",
+                    "description": "Upload runner method for 'stride flash' and 'stride run' (passed via --upload-method). 'auto' uses the board's default method (or --probe if stride.probe is enabled)."
+                },
+                "stride.probe": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Flash using the board's debug probe (--probe) when stride.uploadMethod is 'auto'."
+                },
+                "stride.probeInterface": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional OpenOCD probe interface config override (passed via --probe-interface), e.g. 'interface/cmsis-dap.cfg' or 'interface/jlink.cfg'."
                 }
             }
         }

@@ -44,7 +44,10 @@ import {
     Task,
     TaskProvider,
     TaskScope,
-    ShellExecution
+    ShellExecution,
+    StatusBarAlignment,
+    StatusBarItem,
+    extensions
 } from 'vscode';
 import {
     LanguageClient,
@@ -208,33 +211,33 @@ const TYPE_ALIASES: Record<string, string> = {
 
 const BUILTIN_SCALARS: Record<string, string> = {
     // Framework-sized data types and aliases
-    'Int': '**Data Type Alias**: `Int` — *Signed integer of the size preferred by the framework (default `Int32`).*',
-    'UInt': '**Data Type Alias**: `UInt` — *Unsigned integer of the size preferred by the framework (default `UInt32`).*',
-    'Real': '**Data Type Alias**: `Real` — *Floating point number of the size preferred by the framework (default `Float64`).*',
-    'Size': '**Data Type Alias**: `Size` — *Unsigned integer for sizes and counts (default `UInt64`).*',
-    'Int8': '**Fixed-Size Data Type**: `Int8` — *8-bit signed integer (-128 to 127).*',
-    'Int16': '**Fixed-Size Data Type**: `Int16` — *16-bit signed integer (-32,768 to 32,767).*',
-    'Int32': '**Fixed-Size Data Type**: `Int32` — *32-bit signed integer.*',
-    'Int64': '**Fixed-Size Data Type**: `Int64` — *64-bit signed integer.*',
-    'UInt8': '**Fixed-Size Data Type**: `UInt8` — *8-bit unsigned integer (0 to 255).*',
-    'UInt16': '**Fixed-Size Data Type**: `UInt16` — *16-bit unsigned integer (0 to 65,535).*',
-    'UInt32': '**Fixed-Size Data Type**: `UInt32` — *32-bit unsigned integer.*',
-    'UInt64': '**Fixed-Size Data Type**: `UInt64` — *64-bit unsigned integer.*',
-    'Float32': '**Fixed-Size Data Type**: `Float32` — *32-bit single precision IEEE 754 floating point number.*',
-    'Float64': '**Fixed-Size Data Type**: `Float64` — *64-bit double precision IEEE 754 floating point number.*',
-    'Switch': '**Data Type**: `Switch` — *Boolean switch / conditional control signal (`on` / `off`).*',
-    'String': '**Data Type**: `String` — *Text string.*',
-    '_NumericTypes': '**Type Class**: `_NumericTypes` — *Accepts any integer or float data type.*',
-    '_IntegerTypes': '**Type Class**: `_IntegerTypes` — *Accepts any signed or unsigned integer data type.*',
-    '_FloatTypes': '**Type Class**: `_FloatTypes` — *Accepts any floating point data type (`Real`, `Float32`, `Float64`).*',
-    '_DataTypes': '**Type Class**: `_DataTypes` — *Accepts all data types including `Switch` and `String`.*',
+    'Int': '**Data Type Alias**: `Int` â€” *Signed integer of the size preferred by the framework (default `Int32`).*',
+    'UInt': '**Data Type Alias**: `UInt` â€” *Unsigned integer of the size preferred by the framework (default `UInt32`).*',
+    'Real': '**Data Type Alias**: `Real` â€” *Floating point number of the size preferred by the framework (default `Float64`).*',
+    'Size': '**Data Type Alias**: `Size` â€” *Unsigned integer for sizes and counts (default `UInt64`).*',
+    'Int8': '**Fixed-Size Data Type**: `Int8` â€” *8-bit signed integer (-128 to 127).*',
+    'Int16': '**Fixed-Size Data Type**: `Int16` â€” *16-bit signed integer (-32,768 to 32,767).*',
+    'Int32': '**Fixed-Size Data Type**: `Int32` â€” *32-bit signed integer.*',
+    'Int64': '**Fixed-Size Data Type**: `Int64` â€” *64-bit signed integer.*',
+    'UInt8': '**Fixed-Size Data Type**: `UInt8` â€” *8-bit unsigned integer (0 to 255).*',
+    'UInt16': '**Fixed-Size Data Type**: `UInt16` â€” *16-bit unsigned integer (0 to 65,535).*',
+    'UInt32': '**Fixed-Size Data Type**: `UInt32` â€” *32-bit unsigned integer.*',
+    'UInt64': '**Fixed-Size Data Type**: `UInt64` â€” *64-bit unsigned integer.*',
+    'Float32': '**Fixed-Size Data Type**: `Float32` â€” *32-bit single precision IEEE 754 floating point number.*',
+    'Float64': '**Fixed-Size Data Type**: `Float64` â€” *64-bit double precision IEEE 754 floating point number.*',
+    'Switch': '**Data Type**: `Switch` â€” *Boolean switch / conditional control signal (`on` / `off`).*',
+    'String': '**Data Type**: `String` â€” *Text string.*',
+    '_NumericTypes': '**Type Class**: `_NumericTypes` â€” *Accepts any integer or float data type.*',
+    '_IntegerTypes': '**Type Class**: `_IntegerTypes` â€” *Accepts any signed or unsigned integer data type.*',
+    '_FloatTypes': '**Type Class**: `_FloatTypes` â€” *Accepts any floating point data type (`Real`, `Float32`, `Float64`).*',
+    '_DataTypes': '**Type Class**: `_DataTypes` â€” *Accepts all data types including `Switch` and `String`.*',
     // Legacy schema / scalar names preserved for backwards compatibility
-    '_IntType': '**Built-in Type**: `_IntType` — *Standard 32-bit signed integer data type (legacy alias for `Int`).*',
-    '_RealType': '**Built-in Type**: `_RealType` — *64-bit IEEE 754 double precision floating point data type (legacy alias for `Real`).*',
-    '_SwitchType': '**Built-in Type**: `_SwitchType` — *Boolean switch / conditional control signal (`on` / `off`) (legacy alias for `Switch`).*',
-    '_StringType': '**Built-in Type**: `_StringType` — *Text string data type (legacy alias for `String`).*',
-    '_StateType': '**Built-in Type**: `_StateType` — *State machine state representation.*',
-    '_Signal': '**Built-in Type**: `_Signal` — *Base abstract signal representation in Stride.*'
+    '_IntType': '**Built-in Type**: `_IntType` â€” *Standard 32-bit signed integer data type (legacy alias for `Int`).*',
+    '_RealType': '**Built-in Type**: `_RealType` â€” *64-bit IEEE 754 double precision floating point data type (legacy alias for `Real`).*',
+    '_SwitchType': '**Built-in Type**: `_SwitchType` â€” *Boolean switch / conditional control signal (`on` / `off`) (legacy alias for `Switch`).*',
+    '_StringType': '**Built-in Type**: `_StringType` â€” *Text string data type (legacy alias for `String`).*',
+    '_StateType': '**Built-in Type**: `_StateType` â€” *State machine state representation.*',
+    '_Signal': '**Built-in Type**: `_Signal` â€” *Base abstract signal representation in Stride.*'
 };
 
 interface DataTypeInfo {
@@ -2938,7 +2941,7 @@ function renderTypeHover(typeInfo: TypeInfo, allTypes: Map<string, TypeInfo>): M
                 pDesc += ` *(default: ${p.defaultValue})*`;
             }
             if (p.filePath) {
-                pDesc += ` — ${formatClickableLink(p.filePath, p.line || 1)}`;
+                pDesc += ` â€” ${formatClickableLink(p.filePath, p.line || 1)}`;
             }
             if (p.meta) {
                 pDesc += `\n  *${p.meta}*`;
@@ -2981,7 +2984,7 @@ function renderTypeHover(typeInfo: TypeInfo, allTypes: Map<string, TypeInfo>): M
                     pDesc += ` [${p.types.join(', ')}]`;
                 }
                 if (p.filePath) {
-                    pDesc += ` — ${formatClickableLink(p.filePath, p.line || 1)}`;
+                    pDesc += ` â€” ${formatClickableLink(p.filePath, p.line || 1)}`;
                 }
                 if (p.meta) {
                     pDesc += `\n  *${p.meta}*`;
@@ -3001,13 +3004,13 @@ function renderTypeHover(typeInfo: TypeInfo, allTypes: Map<string, TypeInfo>): M
             }
             return `\`${parentName}\``;
         });
-        body += `🔗 **Inherits from**: ${inheritLinks.join(', ')}\n\n`;
+        body += `ðŸ”— **Inherits from**: ${inheritLinks.join(', ')}\n\n`;
     }
 
     if (typeInfo.filePath) {
-        body += `📍 **Declared in**: ${formatClickableLink(typeInfo.filePath, typeInfo.line || 1)}\n`;
+        body += `ðŸ“ **Declared in**: ${formatClickableLink(typeInfo.filePath, typeInfo.line || 1)}\n`;
     } else if (typeInfo.isBuiltin) {
-        body += `🏛️ **Built-in Stride Base Type**\n`;
+        body += `ðŸ›ï¸ **Built-in Stride Base Type**\n`;
     }
 
     body += `\n</div>`;
@@ -3175,13 +3178,13 @@ function renderPropertyHover(
 
     body += `\n---\n`;
     if (foundProp.filePath) {
-        body += `📍 **Declared in**: ${formatClickableLink(foundProp.filePath, foundProp.line || 1)}`;
+        body += `ðŸ“ **Declared in**: ${formatClickableLink(foundProp.filePath, foundProp.line || 1)}`;
         if (foundInType) {
             body += ` (type \`${foundInType.name}\`)`;
         }
         body += `\n`;
     } else if (foundInType?.filePath) {
-        body += `📍 **Declared in**: ${formatClickableLink(foundInType.filePath, foundInType.line || 1)} (type \`${foundInType.name}\`)\n`;
+        body += `ðŸ“ **Declared in**: ${formatClickableLink(foundInType.filePath, foundInType.line || 1)} (type \`${foundInType.name}\`)\n`;
     }
 
     body += `\n</div>`;
@@ -3213,7 +3216,7 @@ function formatPortItem(p: PortInfo, isProperty: boolean): string {
 
     let line = `- **\`${displayName}\`** (${tag})`;
     if (p.meta) {
-        line += ` — *${p.meta}*`;
+        line += ` â€” *${p.meta}*`;
     }
     return line;
 }
@@ -3283,9 +3286,9 @@ function renderLibrarySymbolHover(sym: LibrarySymbol, allSymbols: Map<string, Li
     if (sym.kind === 'alias' && sym.targetBlock) {
         const targetSym = allSymbols.get(sym.targetBlock);
         if (targetSym) {
-            body += `🔗 **Points to Target**: [${sym.targetBlock}](${formatClickableLink(targetSym.filePath, targetSym.line).match(/\(([^)]+)\)/)?.[1]})\n\n`;
+            body += `ðŸ”— **Points to Target**: [${sym.targetBlock}](${formatClickableLink(targetSym.filePath, targetSym.line).match(/\(([^)]+)\)/)?.[1]})\n\n`;
         } else {
-            body += `🔗 **Target Block**: \`${sym.targetBlock}\`\n\n`;
+            body += `ðŸ”— **Target Block**: \`${sym.targetBlock}\`\n\n`;
         }
     }
 
@@ -3340,11 +3343,11 @@ function renderLibrarySymbolHover(sym: LibrarySymbol, allSymbols: Map<string, Li
 
     body += `\n---\n`;
     if (sym.inherits && sym.inherits.length) {
-        body += `🔗 **Inherits from**: \`${sym.inherits.join(', ')}\`\n\n`;
+        body += `ðŸ”— **Inherits from**: \`${sym.inherits.join(', ')}\`\n\n`;
     }
-    body += `📍 **Declared in**: ${formatClickableLink(sym.filePath, sym.line)}\n`;
+    body += `ðŸ“ **Declared in**: ${formatClickableLink(sym.filePath, sym.line)}\n`;
     if (typeInfo && typeInfo.filePath) {
-        body += `🔗 **Type Definition**: ${formatClickableLink(typeInfo.filePath, typeInfo.line || 1)}\n`;
+        body += `ðŸ”— **Type Definition**: ${formatClickableLink(typeInfo.filePath, typeInfo.line || 1)}\n`;
     }
 
     return createCompactHover(sym.signature, body);
@@ -3505,7 +3508,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                         body += `- **Suffix**: \`${parsedNum.suffix}\` (explicit \`${parsedNum.type}\` type suffix)\n`;
                     }
                     if (parsedNum.error) {
-                        body += `\n⚠️ *Literal Error: ${parsedNum.error}*\n`;
+                        body += `\nâš ï¸ *Literal Error: ${parsedNum.error}*\n`;
                     }
                     return createCompactHover(header, body);
                 }
@@ -3553,7 +3556,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                                 body += `\n*${prop.meta}*\n\n`;
                             }
                             if (prop.filePath) {
-                                body += `\n📍 Property of \`${typeName}\` in ${formatClickableLink(prop.filePath, prop.line || 1)}`;
+                                body += `\nðŸ“ Property of \`${typeName}\` in ${formatClickableLink(prop.filePath, prop.line || 1)}`;
                             }
                             return createCompactHover(header, body);
                         }
@@ -3581,7 +3584,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                             if (decl) {
                                 let body = `**${decl.kind}**: \`${nsName}::${word}\`\n\n`;
                                 if (decl.meta) body += `*${decl.meta}*\n\n`;
-                                body += `📍 Declared in ${formatClickableLink(f, decl.line)}`;
+                                body += `ðŸ“ Declared in ${formatClickableLink(f, decl.line)}`;
                                 return createCompactHover(`${decl.kind} ${decl.signature || word}`, body);
                             }
                             const symbols = parseLibrarySymbols(content, f);
@@ -3589,7 +3592,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                             if (sym) {
                                 let body = `**${sym.kind}**: \`${nsName}::${word}\`\n\n`;
                                 if (sym.meta) body += `*${sym.meta}*\n\n`;
-                                body += `📍 Declared in ${formatClickableLink(f, sym.line)}`;
+                                body += `ðŸ“ Declared in ${formatClickableLink(f, sym.line)}`;
                                 return createCompactHover(`${sym.kind} ${sym.signature || word}`, body);
                             }
                             const types = parseTypesFromText(content, f);
@@ -3597,7 +3600,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                             if (t) {
                                 let body = `**Type**: \`${nsName}::${word}\`\n\n`;
                                 if (t.meta) body += `*${t.meta}*\n\n`;
-                                body += `📍 Defined in ${formatClickableLink(f, t.line || 1)}`;
+                                body += `ðŸ“ Defined in ${formatClickableLink(f, t.line || 1)}`;
                                 return createCompactHover(`type ${word}`, body);
                             }
                         }
@@ -3712,7 +3715,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                         if (foundPort.meta) {
                             body += `\n*${foundPort.meta}*\n\n`;
                         }
-                        body += `\n📍 Parameter port for \`${enclosingName}\` in ${formatClickableLink(targetFilePath, foundPort.line || 1)}`;
+                        body += `\nðŸ“ Parameter port for \`${enclosingName}\` in ${formatClickableLink(targetFilePath, foundPort.line || 1)}`;
                         return createCompactHover(header, body);
                     }
                 }
@@ -3766,7 +3769,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                     if (targetFile && fs.existsSync(targetFile)) {
                         const content = fs.readFileSync(targetFile, 'utf8');
                         const decls = parseLibrarySymbols(content, targetFile);
-                        let body = `📍 **File**: ${formatClickableLink(targetFile, 1)}\n\n`;
+                        let body = `ðŸ“ **File**: ${formatClickableLink(targetFile, 1)}\n\n`;
                         if (decls.length > 0) {
                             body += `**Exported Declarations**:\n`;
                             for (const d of decls.slice(0, 15)) {
@@ -3797,7 +3800,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                 let body = '';
                 const currentScope = scopeStack[scopeStack.length - 1];
                 if (currentScope && currentScope.kind !== 'root') {
-                    body += `📍 **Scope**: \`${currentScope.kind}\` \`${currentScope.name}\`\n\n`;
+                    body += `ðŸ“ **Scope**: \`${currentScope.kind}\` \`${currentScope.name}\`\n\n`;
                 }
 
                 if (decl.kind === 'generator') {
@@ -3809,7 +3812,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                         body += `\n---\n*${decl.meta}*\n`;
                     }
                     body += `\n---\n`;
-                    body += `📍 **Declared in**: ${formatClickableLink(document.uri.fsPath, decl.line)}\n`;
+                    body += `ðŸ“ **Declared in**: ${formatClickableLink(document.uri.fsPath, decl.line)}\n`;
                     return createCompactHover(`(generator) ${decl.name} in ${decl.generatorRange || ''}`, body);
                 }
 
@@ -3853,11 +3856,11 @@ function registerFallbackProviders(context: ExtensionContext) {
                 }
 
                 body += `\n---\n`;
-                body += `📍 **Declared in**: ${formatClickableLink(document.uri.fsPath, decl.line)}\n`;
+                body += `ðŸ“ **Declared in**: ${formatClickableLink(document.uri.fsPath, decl.line)}\n`;
                 if (allTypes.has(decl.kind)) {
                     const t = allTypes.get(decl.kind)!;
                     if (t.filePath) {
-                        body += `🔗 **Type Definition**: ${formatClickableLink(t.filePath, t.line || 1)}\n`;
+                        body += `ðŸ”— **Type Definition**: ${formatClickableLink(t.filePath, t.line || 1)}\n`;
                     }
                 }
 
@@ -5259,30 +5262,295 @@ function findStrideCli(): string {
     return 'stride';
 }
 
-function appendStrideFeatureArgs(extraArgs: string[], config: DebugConfiguration): void {
-    const strideConfig = workspace.getConfiguration('stride');
+interface StrideFeatureGroup {
+    group: string;
+    variants: string[];
+    defaultVariant?: string;
+}
+
+function extractFeatureGroupsFromText(text: string): StrideFeatureGroup[] {
+    const groups: StrideFeatureGroup[] = [];
+    const featureRe = /feature\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]*)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = featureRe.exec(text)) !== null) {
+        const group = m[1];
+        const body = m[2];
+        const varMatch = /variants\s*:\s*\[([^\]]*)\]/.exec(body);
+        if (!varMatch) {
+            continue;
+        }
+        const variants = varMatch[1]
+            .split(',')
+            .map(v => v.trim())
+            .filter(v => v.length > 0);
+        if (variants.length === 0) {
+            continue;
+        }
+        const defMatch = /default\s*:\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(body);
+        groups.push({
+            group,
+            variants,
+            defaultVariant: defMatch ? defMatch[1] : undefined
+        });
+    }
+    return groups;
+}
+
+const SELECTED_VARIANTS_STATE_KEY = 'stride.selectedVariantsByFile';
+const SELECTED_UPLOAD_METHOD_STATE_KEY = 'stride.selectedUploadMethodByFile';
+const LAST_F5_ACTION_STATE_KEY = 'stride.lastF5Action';
+let variantStatusBarItem: StatusBarItem | undefined;
+let uploadMethodStatusBarItem: StatusBarItem | undefined;
+
+function getPerFileUploadMethod(filePath: string): string {
+    if (!extensionContext || !filePath) {
+        return '';
+    }
+    const map = extensionContext.workspaceState.get<Record<string, string>>(SELECTED_UPLOAD_METHOD_STATE_KEY, {});
+    return map[normalizeVariantFileKey(filePath)] ?? '';
+}
+
+async function setPerFileUploadMethod(filePath: string, method: string): Promise<void> {
+    if (!extensionContext || !filePath) {
+        return;
+    }
+    const map = {
+        ...extensionContext.workspaceState.get<Record<string, string>>(SELECTED_UPLOAD_METHOD_STATE_KEY, {})
+    };
+    const key = normalizeVariantFileKey(filePath);
+    if (!method || method === 'auto') {
+        delete map[key];
+    } else {
+        map[key] = method;
+    }
+    await extensionContext.workspaceState.update(SELECTED_UPLOAD_METHOD_STATE_KEY, map);
+}
+
+function updateUploadMethodStatusBar(doc?: TextDocument): void {
+    if (!uploadMethodStatusBarItem) {
+        return;
+    }
+    const activeDoc = doc ?? window.activeTextEditor?.document;
+    if (!activeDoc || activeDoc.languageId !== 'stride' || !/\buse\s+[A-Za-z_][A-Za-z0-9_]*\b/.test(activeDoc.getText())) {
+        uploadMethodStatusBarItem.hide();
+        return;
+    }
+    const method = getPerFileUploadMethod(activeDoc.fileName);
+    const label = method === 'swd' ? 'SWD Probe' : (method === 'picotool' ? 'USB (picotool)' : 'Auto');
+    uploadMethodStatusBarItem.text = `$(plug) ${label}`;
+    uploadMethodStatusBarItem.tooltip = 'Select Stride upload method for this file';
+    uploadMethodStatusBarItem.show();
+}
+
+function normalizeVariantFileKey(filePath: string): string {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function getPerFileVariants(filePath: string): string[] {
+    if (!extensionContext || !filePath) {
+        return [];
+    }
+    const map = extensionContext.workspaceState.get<Record<string, string[]>>(SELECTED_VARIANTS_STATE_KEY, {});
+    return map[normalizeVariantFileKey(filePath)] ?? [];
+}
+
+async function setPerFileVariants(filePath: string, variants: string[]): Promise<void> {
+    if (!extensionContext || !filePath) {
+        return;
+    }
+    const map = {
+        ...extensionContext.workspaceState.get<Record<string, string[]>>(SELECTED_VARIANTS_STATE_KEY, {})
+    };
+    const key = normalizeVariantFileKey(filePath);
+    if (variants.length === 0) {
+        delete map[key];
+    } else {
+        map[key] = variants;
+    }
+    await extensionContext.workspaceState.update(SELECTED_VARIANTS_STATE_KEY, map);
+}
+
+function updateVariantStatusBar(doc?: TextDocument): void {
+    if (!variantStatusBarItem) {
+        return;
+    }
+    const activeDoc = doc ?? window.activeTextEditor?.document;
+    updateUploadMethodStatusBar(activeDoc);
+    if (!activeDoc || activeDoc.languageId !== 'stride') {
+        variantStatusBarItem.hide();
+        return;
+    }
+    const groups = extractFeatureGroupsFromText(activeDoc.getText());
+    if (groups.length === 0) {
+        variantStatusBarItem.hide();
+        return;
+    }
+    const selected = getPerFileVariants(activeDoc.fileName);
+    const labels = groups.map(g => {
+        const match = selected.find(s => s.startsWith(`${g.group}::`));
+        if (match) {
+            return match;
+        }
+        return g.defaultVariant ? `${g.group}::${g.defaultVariant} (default)` : g.group;
+    });
+    variantStatusBarItem.text = `$(versions) ${labels.join(', ')}`;
+    variantStatusBarItem.tooltip = 'Select Stride variant for this file';
+    variantStatusBarItem.show();
+}
+
+function appendStrideFeatureArgs(extraArgs: string[], config: DebugConfiguration, filePath?: string): void {
     const configuredFeatures = (config.features && Array.isArray(config.features))
         ? config.features
-        : strideConfig.get<string[]>('features');
+        : (filePath ? getPerFileVariants(filePath) : []);
     if (configuredFeatures && Array.isArray(configuredFeatures)) {
         for (const f of configuredFeatures) {
             extraArgs.push('-D', f);
         }
     }
-    const configuredDisabledFeatures = (config.disabledFeatures && Array.isArray(config.disabledFeatures))
-        ? config.disabledFeatures
-        : strideConfig.get<string[]>('disabledFeatures');
-    if (configuredDisabledFeatures && Array.isArray(configuredDisabledFeatures)) {
-        for (const f of configuredDisabledFeatures) {
+    if (config.disabledFeatures && Array.isArray(config.disabledFeatures)) {
+        for (const f of config.disabledFeatures) {
             extraArgs.push('--no-feature', f);
         }
     }
-    const configuredNoDefault = config.noDefaultFeatures !== undefined
-        ? config.noDefaultFeatures
-        : strideConfig.get<boolean>('noDefaultFeatures');
-    if (configuredNoDefault) {
+    if (config.noDefaultFeatures) {
         extraArgs.push('--no-default-features');
     }
+}
+
+function hasPicoSdkInstalled(): boolean {
+    const envSdk = process.env.PICO_SDK_PATH;
+    if (envSdk && envSdk.trim().length > 0) {
+        if (fs.existsSync(path.join(envSdk, 'external', 'pico_sdk_import.cmake')) ||
+            fs.existsSync(path.join(envSdk, 'pico-sdk', 'external', 'pico_sdk_import.cmake'))) {
+            return true;
+        }
+    }
+    const home = process.env.USERPROFILE || process.env.HOME;
+    if (home) {
+        const sdkParent = path.join(home, '.pico-sdk', 'sdk');
+        if (fs.existsSync(sdkParent)) {
+            try {
+                for (const entry of fs.readdirSync(sdkParent)) {
+                    if (fs.existsSync(path.join(sdkParent, entry, 'external', 'pico_sdk_import.cmake'))) {
+                        return true;
+                    }
+                }
+            } catch {
+                // ignore
+            }
+        }
+    }
+    return false;
+}
+
+function isExecutableOnPath(exeName: string): boolean {
+    const pathEnv = process.env.PATH || '';
+    const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+    for (const dir of pathEnv.split(path.delimiter)) {
+        if (!dir) { continue; }
+        for (const ext of exts) {
+            if (fs.existsSync(path.join(dir, exeName + ext))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function hasAvrToolchainInstalled(): boolean {
+    if (isExecutableOnPath('avr-gcc')) {
+        return true;
+    }
+    const home = process.env.USERPROFILE || process.env.HOME;
+    if (home) {
+        const arduinoDirs = [
+            path.join(home, 'AppData', 'Local', 'Arduino15', 'packages', 'arduino', 'tools', 'avr-gcc'),
+            path.join(home, '.arduino15', 'packages', 'arduino', 'tools', 'avr-gcc'),
+            path.join(home, 'Library', 'Arduino15', 'packages', 'arduino', 'tools', 'avr-gcc')
+        ];
+        for (const dir of arduinoDirs) {
+            if (fs.existsSync(dir)) {
+                return true;
+            }
+        }
+    }
+    if (process.platform === 'win32') {
+        for (const p of [
+            'C:/Program Files (x86)/Arduino/hardware/tools/avr/bin/avr-gcc.exe',
+            'C:/Program Files/Arduino/hardware/tools/avr/bin/avr-gcc.exe'
+        ]) {
+            if (fs.existsSync(p)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+async function ensureTargetToolchainAvailableIfNeeded(filePath: string, extraArgs: string[]): Promise<boolean> {
+    let sourceText = '';
+    try {
+        sourceText = fs.readFileSync(filePath, 'utf8');
+    } catch {
+        // ignore
+    }
+    const hasFlag = (plat: string) =>
+        extraArgs.some(a => a === `--system=${plat}` || a === `--platformOverride=${plat}`);
+    const targetsPico = hasFlag('Pico') || /\buse\s+Pico\b/.test(sourceText);
+    const targetsAvr = !targetsPico && (hasFlag('AVR') || /\buse\s+AVR\b/.test(sourceText));
+
+    if (targetsPico && !hasPicoSdkInstalled()) {
+        const picoExtId = 'raspberry-pi.raspberry-pi-pico';
+        if (extensions.getExtension(picoExtId)) {
+            const choice = await window.showWarningMessage(
+                'Raspberry Pi Pico SDK was not found in PICO_SDK_PATH or ~/.pico-sdk. Ensure the Pico extension has finished downloading the SDK, or set PICO_SDK_PATH.',
+                'Continue Anyway',
+                'Cancel'
+            );
+            return choice === 'Continue Anyway';
+        }
+        const choice = await window.showWarningMessage(
+            'Raspberry Pi Pico SDK was not found (PICO_SDK_PATH or ~/.pico-sdk). Install the Raspberry Pi Pico VS Code extension to set it up?',
+            'Install Pico Extension',
+            'Continue Anyway',
+            'Cancel'
+        );
+        if (choice === 'Install Pico Extension') {
+            await commands.executeCommand('workbench.extensions.installExtension', picoExtId);
+            window.showInformationMessage('Raspberry Pi Pico extension installed. Open or create a Pico project once to let it download ~/.pico-sdk, or set PICO_SDK_PATH.');
+            return false;
+        }
+        return choice === 'Continue Anyway';
+    }
+
+    if (targetsAvr && !hasAvrToolchainInstalled()) {
+        const hasArduinoCli = isExecutableOnPath('arduino-cli');
+        const installLabel = hasArduinoCli ? 'Install AVR Core (arduino-cli)' : 'Install Arduino CLI & AVR Core';
+        const choice = await window.showWarningMessage(
+            'AVR GCC toolchain (avr-gcc / avrdude) was not found in PATH or Arduino15. Install the Arduino AVR core?',
+            installLabel,
+            'Continue Anyway',
+            'Cancel'
+        );
+        if (choice === installLabel) {
+            const term = getOrCreateTerminal('Stride: Arduino Setup');
+            term.show();
+            if (hasArduinoCli) {
+                term.sendText('arduino-cli core install arduino:avr');
+            } else if (process.platform === 'win32') {
+                term.sendText('winget install ArduinoSA.CLI && arduino-cli core install arduino:avr');
+            } else if (process.platform === 'darwin') {
+                term.sendText('brew install arduino-cli && arduino-cli core install arduino:avr');
+            } else {
+                term.sendText('curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh && arduino-cli core install arduino:avr');
+            }
+            return false;
+        }
+        return choice === 'Continue Anyway';
+    }
+
+    return true;
 }
 
 async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?: Uri): Promise<void> {
@@ -5353,7 +5621,7 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
             extraArgs.push(`--strideroot=${effectiveStrideroot}`);
         }
 
-        appendStrideFeatureArgs(extraArgs, config);
+        appendStrideFeatureArgs(extraArgs, config, filePath);
 
         if (config.args && Array.isArray(config.args)) {
             extraArgs.push(...config.args);
@@ -5388,12 +5656,20 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
             if (serialPort && typeof serialPort === 'string' && serialPort.trim().length > 0) {
                 extraArgs.push(`--port=${serialPort.trim()}`);
             }
+            appendStrideUploadArgs(extraArgs, config, mode, filePath);
+            if (serialPort && typeof serialPort === 'string' && serialPort.trim().length > 0) {
+                extraArgs.push(`--port=${serialPort.trim()}`);
+            }
         }
 
-        appendStrideFeatureArgs(extraArgs, config);
+        appendStrideFeatureArgs(extraArgs, config, filePath);
 
         if (config.args && Array.isArray(config.args)) {
             extraArgs.push(...config.args);
+        }
+
+        if (!(await ensureTargetToolchainAvailableIfNeeded(filePath, extraArgs))) {
+            return;
         }
 
         const cmd = buildCommandLine(strideCli, extraArgs);
@@ -5403,8 +5679,36 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
     }
 }
 
+function appendStrideUploadArgs(extraArgs: string[], configOrTask: any, mode: string, filePath?: string): void {
+    if (mode !== 'flash' && mode !== 'run') {
+        return;
+    }
+    const strideConfig = workspace.getConfiguration('stride');
+    const perFileMethod = filePath ? getPerFileUploadMethod(filePath) : '';
+    const explicitMethod = typeof configOrTask?.uploadMethod === 'string' && configOrTask.uploadMethod.trim().length > 0
+        ? configOrTask.uploadMethod.trim()
+        : (perFileMethod || (strideConfig.get<string>('uploadMethod') || '').trim());
+
+    if (configOrTask?.probe === true) {
+        extraArgs.push('--probe');
+    } else if (explicitMethod && explicitMethod !== 'auto') {
+        extraArgs.push(`--upload-method=${explicitMethod}`);
+    } else if (configOrTask?.probe !== false && strideConfig.get<boolean>('probe') === true) {
+        extraArgs.push('--probe');
+    }
+
+    const probeInterface = typeof configOrTask?.probeInterface === 'string' && configOrTask.probeInterface.trim().length > 0
+        ? configOrTask.probeInterface.trim()
+        : (strideConfig.get<string>('probeInterface') || '').trim();
+    if (probeInterface) {
+        extraArgs.push(`--probe-interface=${probeInterface}`);
+    }
+}
+
 interface StrideQuickPickItem extends QuickPickItem {
+    id: string;
     mode: 'test' | 'compile' | 'build' | 'flash' | 'run';
+    probe?: boolean;
 }
 
 class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
@@ -5442,31 +5746,60 @@ class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
             if (editor && editor.document.languageId === 'stride') {
                 const items: StrideQuickPickItem[] = [
                     {
+                        id: 'test',
                         label: '$(beaker) Stride: Run Unit Tests in File',
                         description: 'Execute unit tests via stridetest',
                         mode: 'test'
                     },
                     {
+                        id: 'compile',
                         label: '$(file-binary) Stride: Compile File to Disk',
                         description: 'Compile file to .o object and .h header via stridec',
                         mode: 'compile'
                     },
                     {
+                        id: 'build',
                         label: '$(tools) Stride: Build',
                         description: 'Build board firmware or desktop target via stride build',
                         mode: 'build'
                     },
                     {
+                        id: 'flash',
                         label: '$(zap) Stride: Build and Flash',
                         description: 'Build and upload firmware to target hardware via stride flash',
                         mode: 'flash'
                     },
                     {
+                        id: 'flash-probe',
+                        label: '$(debug-alt) Stride: Flash via Probe',
+                        description: 'Build and flash via SWD debug probe (stride flash --probe)',
+                        mode: 'flash',
+                        probe: true
+                    },
+                    {
+                        id: 'run',
                         label: '$(play) Stride: Run',
                         description: 'Build and run desktop target or flash & monitor board via stride run',
                         mode: 'run'
+                    },
+                    {
+                        id: 'run-probe',
+                        label: '$(debug-alt) Stride: Run via Probe',
+                        description: 'Build, flash via SWD probe, and monitor (stride run --probe)',
+                        mode: 'run',
+                        probe: true
                     }
                 ];
+
+                const lastId = extensionContext?.workspaceState.get<string>(LAST_F5_ACTION_STATE_KEY);
+                if (lastId) {
+                    const idx = items.findIndex(it => it.id === lastId);
+                    if (idx >= 0) {
+                        const [lastItem] = items.splice(idx, 1);
+                        lastItem.description = `${lastItem.description} (last used)`;
+                        items.unshift(lastItem);
+                    }
+                }
 
                 const selected = await window.showQuickPick(items, {
                     placeHolder: 'Select Stride launch configuration'
@@ -5476,11 +5809,16 @@ class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
                     return undefined;
                 }
 
+                await extensionContext?.workspaceState.update(LAST_F5_ACTION_STATE_KEY, selected.id);
+
                 config.type = 'stride';
                 config.request = 'launch';
                 config.name = selected.label;
                 config.mode = selected.mode;
                 config.file = '${file}';
+                if (selected.probe) {
+                    config.probe = true;
+                }
                 if (selected.mode === 'compile') {
                     config.output = '${fileDirname}/${fileBasenameNoExtension}.o';
                     config.header = '${fileDirname}/${fileBasenameNoExtension}.h';
@@ -5498,6 +5836,22 @@ class StrideDebugConfigurationProvider implements DebugConfigurationProvider {
 
 function registerDebugAndExecutionCommands(context: ExtensionContext): void {
     const provider = new StrideDebugConfigurationProvider();
+    variantStatusBarItem = window.createStatusBarItem(StatusBarAlignment.Left, 100);
+    variantStatusBarItem.command = 'stride.selectVariant';
+    uploadMethodStatusBarItem = window.createStatusBarItem(StatusBarAlignment.Left, 99);
+    uploadMethodStatusBarItem.command = 'stride.selectUploadMethod';
+    context.subscriptions.push(
+        variantStatusBarItem,
+        uploadMethodStatusBarItem,
+        window.onDidChangeActiveTextEditor(ed => updateVariantStatusBar(ed?.document)),
+        workspace.onDidChangeTextDocument(ev => {
+            if (window.activeTextEditor?.document === ev.document) {
+                updateVariantStatusBar(ev.document);
+            }
+        })
+    );
+    updateVariantStatusBar();
+
     context.subscriptions.push(
         debug.registerDebugConfigurationProvider('stride', provider)
     );
@@ -5549,6 +5903,227 @@ function registerDebugAndExecutionCommands(context: ExtensionContext): void {
                 mode: 'run',
                 file: '${file}'
             }, uri);
+        }),
+        commands.registerCommand('stride.createTasksFile', async (uri?: Uri) => {
+            const targetUri = uri ?? window.activeTextEditor?.document.uri;
+            const folder = targetUri
+                ? workspace.getWorkspaceFolder(targetUri)
+                : workspace.workspaceFolders?.[0];
+            const rootDir = folder?.uri.fsPath ?? (targetUri ? path.dirname(targetUri.fsPath) : undefined);
+            if (!rootDir) {
+                window.showErrorMessage('Open a folder or .stride file to create .vscode/tasks.json.');
+                return;
+            }
+
+            // Collect feature { variants: [...] } declarations from the active file.
+            const variantTasks: Array<{ label: string; command: 'build' | 'flash'; features?: string[] }> = [];
+            const activeText = window.activeTextEditor?.document.languageId === 'stride'
+                ? window.activeTextEditor.document.getText()
+                : (targetUri && targetUri.fsPath.endsWith('.stride') && fs.existsSync(targetUri.fsPath)
+                    ? fs.readFileSync(targetUri.fsPath, 'utf8')
+                    : '');
+
+            if (activeText) {
+                for (const g of extractFeatureGroupsFromText(activeText)) {
+                    for (const v of g.variants) {
+                        variantTasks.push({
+                            label: `Stride: Build (${g.group}::${v})`,
+                            command: 'build',
+                            features: [`${g.group}::${v}`]
+                        });
+                        variantTasks.push({
+                            label: `Stride: Flash (${g.group}::${v})`,
+                            command: 'flash',
+                            features: [`${g.group}::${v}`]
+                        });
+                    }
+                }
+            }
+
+            if (variantTasks.length === 0) {
+                variantTasks.push(
+                    { label: 'Stride: Build', command: 'build' },
+                    { label: 'Stride: Flash', command: 'flash' }
+                );
+            }
+
+            const vscodeDir = path.join(rootDir, '.vscode');
+            const tasksPath = path.join(vscodeDir, 'tasks.json');
+            if (fs.existsSync(tasksPath)) {
+                const choice = await window.showWarningMessage(
+                    '.vscode/tasks.json already exists. Overwrite it?',
+                    'Overwrite',
+                    'Cancel'
+                );
+                if (choice !== 'Overwrite') {
+                    return;
+                }
+            }
+
+            const tasksJson = {
+                version: '2.0.0',
+                tasks: variantTasks.map(t => ({
+                    label: t.label,
+                    type: 'stride',
+                    command: t.command,
+                    file: '${file}',
+                    ...(t.features ? { features: t.features } : {})
+                }))
+            };
+
+            fs.mkdirSync(vscodeDir, { recursive: true });
+            fs.writeFileSync(tasksPath, JSON.stringify(tasksJson, null, 4) + '\n', 'utf8');
+            const doc = await workspace.openTextDocument(Uri.file(tasksPath));
+            await window.showTextDocument(doc);
+        }),
+        commands.registerCommand('stride.selectVariant', async (uri?: Uri) => {
+            const activeDoc = window.activeTextEditor?.document;
+            const targetUri = uri ?? activeDoc?.uri;
+            if (!targetUri || !targetUri.fsPath.endsWith('.stride')) {
+                window.showInformationMessage('Open a .stride file to select a variant.');
+                return;
+            }
+            const text = (activeDoc && activeDoc.uri.toString() === targetUri.toString())
+                ? activeDoc.getText()
+                : fs.readFileSync(targetUri.fsPath, 'utf8');
+            const groups = extractFeatureGroupsFromText(text);
+            if (groups.length === 0) {
+                window.showInformationMessage('No feature variants declared in this file.');
+                return;
+            }
+
+            const current = getPerFileVariants(targetUri.fsPath);
+            const items: Array<QuickPickItem & { group?: string; value?: string; reset?: boolean }> = [];
+            for (const g of groups) {
+                for (const v of g.variants) {
+                    const full = `${g.group}::${v}`;
+                    const isDefault = g.defaultVariant === v;
+                    const isActive = current.includes(full) || (current.every(c => !c.startsWith(`${g.group}::`)) && isDefault);
+                    items.push({
+                        label: `${isActive ? '$(check) ' : ''}${full}`,
+                        description: isDefault ? 'default' : '',
+                        group: g.group,
+                        value: full
+                    });
+                }
+            }
+            items.push({
+                label: '$(close) Reset to file defaults',
+                description: 'Clear per-file variant overrides',
+                reset: true
+            });
+
+            const picked = await window.showQuickPick(items, {
+                placeHolder: `Select variant for ${path.basename(targetUri.fsPath)}`
+            });
+            if (!picked) {
+                return;
+            }
+            if (picked.reset) {
+                await setPerFileVariants(targetUri.fsPath, []);
+            } else if (picked.group && picked.value) {
+                const updated = current.filter(c => !c.startsWith(`${picked.group}::`));
+                updated.push(picked.value);
+                await setPerFileVariants(targetUri.fsPath, updated);
+            }
+            updateVariantStatusBar(activeDoc);
+        }),
+        commands.registerCommand('stride.selectUploadMethod', async () => {
+            const strideConfig = workspace.getConfiguration('stride');
+            const currentMethod = (strideConfig.get<string>('uploadMethod') || 'auto').trim();
+            const currentProbe = strideConfig.get<boolean>('probe') === true;
+
+            const items: Array<QuickPickItem & { uploadMethod: string; probe: boolean }> = [
+                {
+                    label: `${currentMethod === 'auto' && !currentProbe ? '$(check) ' : ''}Auto (board default)`,
+                    description: 'Use the board\'s default upload method (e.g. picotool / BOOTSEL for Pico)',
+                    uploadMethod: 'auto',
+                    probe: false
+                },
+                {
+                    label: `${currentMethod === 'auto' && currentProbe ? '$(check) ' : ''}Debug Probe (--probe)`,
+                    description: 'Flash using the board\'s configured debug probe (e.g. OpenOCD / SWD)',
+                    uploadMethod: 'auto',
+                    probe: true
+                },
+                {
+                    label: `${currentMethod === 'picotool' ? '$(check) ' : ''}picotool (BOOTSEL)`,
+                    description: 'Flash RP2040/RP2350 over USB BOOTSEL (--upload-method=picotool)',
+                    uploadMethod: 'picotool',
+                    probe: false
+                },
+                {
+                    label: `${currentMethod === 'openocd' ? '$(check) ' : ''}openocd`,
+                    description: 'Flash via OpenOCD SWD/JTAG (--upload-method=openocd)',
+                    uploadMethod: 'openocd',
+                    probe: true
+                },
+                {
+                    label: `${currentMethod === 'probe-rs' ? '$(check) ' : ''}probe-rs`,
+                    description: 'Flash via probe-rs (--upload-method=probe-rs)',
+                    uploadMethod: 'probe-rs',
+                    probe: true
+                },
+                {
+                    label: `${currentMethod === 'avrdude' ? '$(check) ' : ''}avrdude`,
+                    description: 'Flash AVR targets via avrdude (--upload-method=avrdude)',
+                    uploadMethod: 'avrdude',
+                    probe: false
+                },
+                {
+                    label: `${currentMethod === 'arduino-cli' ? '$(check) ' : ''}arduino-cli`,
+                    description: 'Flash via arduino-cli (--upload-method=arduino-cli)',
+                    uploadMethod: 'arduino-cli',
+                    probe: false
+                }
+            ];
+
+            const picked = await window.showQuickPick(items, {
+                placeHolder: 'Select upload / flash method for Stride'
+            });
+            if (!picked) {
+                return;
+            }
+            await strideConfig.update('uploadMethod', picked.uploadMethod, true);
+            await strideConfig.update('probe', picked.probe, true);
+            const summary = picked.uploadMethod === 'auto'
+                ? (picked.probe ? 'Debug Probe (--probe)' : 'Auto (board default)')
+                : picked.uploadMethod;
+            window.showInformationMessage(`Stride upload method set to ${summary}`);
+        }),
+        commands.registerCommand('stride.selectUploadMethod', async (uri?: Uri) => {
+            const activeDoc = window.activeTextEditor?.document;
+            const targetUri = uri ?? activeDoc?.uri;
+            if (!targetUri || !targetUri.fsPath.endsWith('.stride')) {
+                window.showInformationMessage('Open a .stride file to select an upload method.');
+                return;
+            }
+            const current = getPerFileUploadMethod(targetUri.fsPath) || 'auto';
+            const options: Array<QuickPickItem & { value: string }> = [
+                {
+                    label: `${current === 'auto' ? '$(check) ' : ''}Auto (default)`,
+                    description: 'Use board default (USB picotool / avrdude)',
+                    value: 'auto'
+                },
+                {
+                    label: `${current === 'swd' ? '$(check) ' : ''}SWD Probe (--probe)`,
+                    description: 'Flash via OpenOCD SWD debug probe',
+                    value: 'swd'
+                },
+                {
+                    label: `${current === 'picotool' ? '$(check) ' : ''}USB (picotool)`,
+                    description: 'Flash via picotool over USB',
+                    value: 'picotool'
+                }
+            ];
+            const picked = await window.showQuickPick(options, {
+                placeHolder: `Select upload method for ${path.basename(targetUri.fsPath)}`
+            });
+            if (!picked) {
+                return;
+            }
+            await setPerFileUploadMethod(targetUri.fsPath, picked.value);
+            updateUploadMethodStatusBar(activeDoc);
         }),
         commands.registerCommand('stride.selectPort', async () => {
             const strideCli = findStrideCli();
@@ -5615,7 +6190,21 @@ function registerDebugAndExecutionCommands(context: ExtensionContext): void {
                         task.scope ?? TaskScope.Workspace,
                         `Stride: ${cmd}`,
                         'stride',
-                        new ShellExecution(strideCli, [cmd, file])
+                        new ShellExecution(strideCli, (() => {
+                            const taskArgs: string[] = [cmd, file];
+                            if (Array.isArray(task.definition.features)) {
+                                for (const feat of task.definition.features) {
+                                    if (typeof feat === 'string' && feat.trim().length > 0) {
+                                        taskArgs.push('-D', feat.trim());
+                                    }
+                                }
+                            }
+                            if (typeof task.definition.boardOverride === 'string' && task.definition.boardOverride.trim().length > 0) {
+                                taskArgs.push(`--boardOverride=${task.definition.boardOverride.trim()}`);
+                            }
+                            appendStrideUploadArgs(taskArgs, task.definition, cmd);
+                            return taskArgs;
+                        })())
                     );
                 }
                 return undefined;
