@@ -144,6 +144,7 @@ struct DocumentState {
     int version{0};
     ASTNode tree{nullptr};
     ASTNode importedTree{nullptr};
+    std::map<std::string, ASTNode> importedByNs;
     std::vector<LangError> errors;
 };
 
@@ -151,8 +152,32 @@ std::map<std::string, DocumentState> openDocuments;
 extern std::string g_strideRoot;
 std::map<std::string, ASTNode> g_importCache;
 
-void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode importedTree) {
+std::vector<std::filesystem::path> getPlatformLibDirs(ASTNode docTree) {
+    std::vector<std::filesystem::path> dirs;
+    if (!docTree || g_strideRoot.empty()) return dirs;
+    std::unordered_set<std::string> seen;
+    for (const auto &child : docTree->getChildren()) {
+        if (child && child->getNodeType() == AST::Platform) {
+            auto sys = std::static_pointer_cast<SystemNode>(child);
+            std::string pName = sys->platformName();
+            if (pName.empty()) continue;
+            std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
+                ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
+                : "1.0";
+            std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
+            std::string key = pDir.generic_string();
+            if (seen.insert(key).second && std::filesystem::exists(pDir)) {
+                dirs.push_back(pDir);
+            }
+        }
+    }
+    return dirs;
+}
+
+void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode importedTree,
+                            std::map<std::string, ASTNode> *importedByNs = nullptr) {
     if (!docTree || !importedTree) return;
+    if (importedByNs) importedByNs->clear();
     std::string currentPath = uriToPath(docUri);
     std::filesystem::path currentFilePath(currentPath);
     std::filesystem::path currentDir = currentFilePath.parent_path();
@@ -165,14 +190,60 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
         searchDirs.push_back(std::filesystem::path(g_strideRoot));
         searchDirs.push_back(std::filesystem::path(g_strideRoot) / "library" / "1.0");
     }
+    for (const auto &pDir : getPlatformLibDirs(docTree)) {
+        searchDirs.push_back(pDir);
+    }
 
     std::unordered_set<std::string> visited;
     std::vector<std::string> queue;
+    std::map<std::string, std::vector<std::string>> directNsMap;
 
     for (const auto &child : docTree->getChildren()) {
         if (child->getNodeType() == AST::Import) {
             auto imp = std::static_pointer_cast<ImportNode>(child);
-            queue.push_back(imp->importName());
+            std::string name = imp->importName();
+            queue.push_back(name);
+            directNsMap[name].push_back(name);
+            if (!imp->importAlias().empty()) {
+                directNsMap[name].push_back(imp->importAlias());
+            }
+        } else if (child->getNodeType() == AST::Platform) {
+            auto sys = std::static_pointer_cast<SystemNode>(child);
+            std::string pName = sys->platformName();
+            if (!pName.empty() && !g_strideRoot.empty()) {
+                std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
+                    ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
+                    : "1.0";
+                std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
+                for (const char *pf : {"Framework.stride", "Domains.stride"}) {
+                    std::filesystem::path fwFile = pDir / pf;
+                    if (std::filesystem::exists(fwFile) && std::filesystem::is_regular_file(fwFile)) {
+                        std::error_code ec;
+                        std::string pathKey = std::filesystem::canonical(fwFile, ec).string();
+                        if (ec) pathKey = fwFile.string();
+                        ASTNode fwTree = nullptr;
+                        auto itCache = g_importCache.find(pathKey);
+                        if (itCache != g_importCache.end()) {
+                            fwTree = itCache->second;
+                        } else {
+                            fwTree = AST::parseFile(fwFile.string().c_str(), fwFile.string().c_str());
+                            if (fwTree) g_importCache[pathKey] = fwTree;
+                        }
+                        if (fwTree) {
+                            for (const auto &fc : fwTree->getChildren()) {
+                                if (fc->getNodeType() == AST::Declaration || fc->getNodeType() == AST::ArrayDeclaration) {
+                                    importedTree->addChild(fc);
+                                } else if (fc->getNodeType() == AST::Import) {
+                                    auto subImp = std::static_pointer_cast<ImportNode>(fc);
+                                    if (!visited.count(subImp->importName())) {
+                                        queue.push_back(subImp->importName());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -210,6 +281,14 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
         }
 
         if (impTree) {
+            if (importedByNs) {
+                auto nsIt = directNsMap.find(impName);
+                if (nsIt != directNsMap.end()) {
+                    for (const auto &ns : nsIt->second) {
+                        (*importedByNs)[ns] = impTree;
+                    }
+                }
+            }
             for (const auto &child : impTree->getChildren()) {
                 if (child->getNodeType() == AST::Declaration || child->getNodeType() == AST::ArrayDeclaration) {
                     importedTree->addChild(child);
@@ -640,7 +719,7 @@ void analyzeDocument(DocumentState &doc) {
     doc.tree = AST::parseFile(tempFile.c_str(), currentPath.c_str());
     if (doc.tree) {
         doc.importedTree = std::make_shared<AST>();
-        loadImportsForDocument(doc.uri, doc.tree, doc.importedTree);
+        loadImportsForDocument(doc.uri, doc.tree, doc.importedTree, &doc.importedByNs);
 
         // 0. Resolve features and conditional compilation on a working validation AST
         ASTNode valTree = AST::parseFile(tempFile.c_str(), currentPath.c_str());
@@ -994,6 +1073,37 @@ std::string formatAllowedTypes(ASTNode allowedNode) {
     return text;
 }
 
+std::string formatArrayDims(std::shared_ptr<ArrayNode> arrNode, size_t *outTotalElements = nullptr) {
+    if (outTotalElements) *outTotalElements = 0;
+    if (!arrNode || !arrNode->index()) return "";
+    const auto &elems = arrNode->index()->getChildren();
+    if (elems.empty()) return "";
+
+    std::string dims = "[";
+    bool allInts = true;
+    size_t total = 1;
+    for (size_t i = 0; i < elems.size(); i++) {
+        if (i > 0) dims += ", ";
+        if (elems[i]->getNodeType() == AST::Int) {
+            auto val = std::static_pointer_cast<ValueNode>(elems[i])->getIntValue();
+            dims += std::to_string(val);
+            if (val >= 0) {
+                total *= static_cast<size_t>(val);
+            } else {
+                allInts = false;
+            }
+        } else {
+            allInts = false;
+            dims += elems[i]->toText(0, 0, false);
+        }
+    }
+    dims += "]";
+    if (allInts && outTotalElements) {
+        *outTotalElements = total;
+    }
+    return dims;
+}
+
 std::string renderDeclarationHover(std::shared_ptr<DeclarationNode> decl, const std::string &token, const std::string &docUri) {
     if (!decl) return "";
     std::ostringstream md;
@@ -1001,33 +1111,9 @@ std::string renderDeclarationHover(std::shared_ptr<DeclarationNode> decl, const 
     std::string declName = decl->getName();
     std::string entityType = decl->getEntityType();
     bool isArray = (decl->getNodeType() == AST::ArrayDeclaration);
-    std::shared_ptr<ArrayNode> arrNode = nullptr;
-    if (isArray) {
-        arrNode = decl->getArrayIndex();
-    }
-    std::string arrayDims = "";
+    std::shared_ptr<ArrayNode> arrNode = isArray ? decl->getArrayIndex() : nullptr;
     size_t totalElements = 0;
-    if (arrNode) {
-        std::vector<size_t> indices = arrNode->getIndices();
-        if (!indices.empty()) {
-            arrayDims = "[";
-            totalElements = 1;
-            for (size_t i = 0; i < indices.size(); i++) {
-                if (i > 0) arrayDims += ", ";
-                arrayDims += std::to_string(indices[i]);
-                totalElements *= indices[i];
-            }
-            arrayDims += "]";
-        } else if (arrNode->index() && !arrNode->index()->getChildren().empty()) {
-            arrayDims = "[";
-            const auto &elems = arrNode->index()->getChildren();
-            for (size_t i = 0; i < elems.size(); i++) {
-                if (i > 0) arrayDims += ", ";
-                arrayDims += elems[i]->toText(0, 0, false);
-            }
-            arrayDims += "]";
-        }
-    }
+    std::string arrayDims = formatArrayDims(arrNode, &totalElements);
     
     ASTNode typeNameVal = decl->getPropertyValue("typeName");
     std::string typeNameStr = "";
@@ -1906,29 +1992,7 @@ std::string renderDocumentSymbol(ASTNode node) {
     }
 
     bool isArray = (decl->getNodeType() == AST::ArrayDeclaration);
-    std::string arrayDims = "";
-    if (isArray) {
-        auto arrNode = decl->getArrayIndex();
-        if (arrNode) {
-            std::vector<size_t> indices = arrNode->getIndices();
-            if (!indices.empty()) {
-                arrayDims = "[";
-                for (size_t i = 0; i < indices.size(); i++) {
-                    if (i > 0) arrayDims += ", ";
-                    arrayDims += std::to_string(indices[i]);
-                }
-                arrayDims += "]";
-            } else if (arrNode->index() && !arrNode->index()->getChildren().empty()) {
-                arrayDims = "[";
-                const auto &elems = arrNode->index()->getChildren();
-                for (size_t i = 0; i < elems.size(); i++) {
-                    if (i > 0) arrayDims += ", ";
-                    arrayDims += elems[i]->toText(0, 0, false);
-                }
-                arrayDims += "]";
-            }
-        }
-    }
+    std::string arrayDims = isArray ? formatArrayDims(decl->getArrayIndex()) : "";
 
     int symbolKind = 13; // Variable default
     std::string displayName;
@@ -2504,7 +2568,26 @@ void handleDefinition(const std::string &id, const std::string &uri, int line, i
         if (!token.empty()) {
             if (tokenInfo.precededByDoubleColon && !tokenInfo.nsTargetEntity.empty()) {
                 ScopeStack scopeStack = it->second.tree ? buildScopeStackForPosition(it->second.tree, line + 1) : ScopeStack();
-                auto decl = findSymbolOrType(token, scopeStack, it->second.tree, it->second.importedTree);
+                std::shared_ptr<DeclarationNode> decl = nullptr;
+                auto nsIt = it->second.importedByNs.find(tokenInfo.nsTargetEntity);
+                if (nsIt != it->second.importedByNs.end() && nsIt->second) {
+                    decl = ASTQuery::findDeclarationByName(token, {}, nsIt->second);
+                    if (!decl) decl = ASTQuery::findTypeDeclarationByName(token, {}, nsIt->second);
+                }
+                if (!decl && it->second.tree) {
+                    for (const auto &child : it->second.tree->getChildren()) {
+                        if (child->getNodeType() == AST::Declaration) {
+                            auto d = std::dynamic_pointer_cast<DeclarationNode>(child);
+                            if (d && d->getName() == tokenInfo.nsTargetEntity && d->getEntityType() == "feature") {
+                                decl = d;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!decl) {
+                    decl = findSymbolOrType(token, scopeStack, it->second.tree, it->second.importedTree);
+                }
                 if (decl) {
                     int declLine = (decl->getLine() > 0) ? (decl->getLine() - 1) : 0;
                     std::string targetUri = uri;
@@ -2553,7 +2636,7 @@ void handleDefinition(const std::string &id, const std::string &uri, int line, i
                 size_t impPos = lineText.find("import");
                 if (impPos == std::string::npos) impPos = lineText.find("use");
                 if (impPos != std::string::npos && token != "import" && token != "use" && token != "as" && token != "version") {
-                    std::string sRoot = findStrideRoot("");
+                    std::string sRoot = g_strideRoot.empty() ? findStrideRoot("") : g_strideRoot;
                     std::vector<std::filesystem::path> candidates = {
                         currentDir / (token + ".stride"),
                         currentDir / token,
@@ -2564,9 +2647,28 @@ void handleDefinition(const std::string &id, const std::string &uri, int line, i
                         candidates.push_back(std::filesystem::path(sRoot) / "library" / (token + ".stride"));
                         candidates.push_back(std::filesystem::path(sRoot) / "library" / "1.0" / (token + ".stride"));
                     }
+                    for (const auto &pDir : getPlatformLibDirs(it->second.tree)) {
+                        candidates.push_back(pDir / (token + ".stride"));
+                    }
+                    if (it->second.tree && lineText.find("use") != std::string::npos && !sRoot.empty()) {
+                        for (const auto &child : it->second.tree->getChildren()) {
+                            if (child && child->getNodeType() == AST::Platform) {
+                                auto sys = std::static_pointer_cast<SystemNode>(child);
+                                if (sys->platformName() == token) {
+                                    std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
+                                        ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
+                                        : "1.0";
+                                    candidates.push_back(std::filesystem::path(sRoot) / "frameworks" / token / verStr / "platformlib" / "Framework.stride");
+                                }
+                            }
+                        }
+                    }
                     for (const auto &cand : candidates) {
                         if (std::filesystem::exists(cand) && std::filesystem::is_regular_file(cand)) {
-                            std::string targetUri = "file:///" + cand.generic_string();
+                            std::error_code ec;
+                            std::filesystem::path absCand = std::filesystem::absolute(cand, ec);
+                            if (ec) absCand = cand;
+                            std::string targetUri = "file:///" + absCand.generic_string();
                             std::ostringstream r;
                             r << "{";
                             r << "\"uri\":\"" << escapeJson(targetUri) << "\",";

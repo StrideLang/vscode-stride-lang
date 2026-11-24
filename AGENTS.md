@@ -117,8 +117,8 @@ To prevent UI stutter during typing:
 - All dirty documents are automatically saved via `doc.save()` before execution.
 
 ### Toolchain Resolution Priority
-When finding executables (`stridec.exe`, `stridetest.exe`):
-1. VS Code settings: `stride.stridecPath` or `stride.stridetestPath`.
+When finding executables (`stride.exe`, `stridec.exe`, `stridetest.exe`):
+1. VS Code settings: `stride.stridePath`, `stride.stridecPath`, or `stride.stridetestPath`.
 2. Environment variables: `STRIDEC_PATH` or `STRIDETEST_PATH`.
 3. Sibling repository build directories (`build-Stride-*`, `boardgame/build/*`, `build/`).
 4. Fallback to binary name on system `PATH`.
