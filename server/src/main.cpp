@@ -37,7 +37,7 @@
 #include "stride/stridegen/codeanalysis.hpp"
 #include "stride/stridegen/coderesolver.hpp"
 #include "stride/stridegen/codevalidator.hpp"
-#include "stride/stridegen/featureresolver.hpp"
+#include "stride/utils/featureresolver.h"
 #include "stride/stridegen/stridesystem.hpp"
 #include "stride/parser/platformnode.h"
 #include "stride/utils/astfunctions.h"
@@ -174,29 +174,292 @@ std::vector<std::filesystem::path> getPlatformLibDirs(ASTNode docTree) {
     return dirs;
 }
 
+// The platform a file inside <strideroot>/platforms/<P>/... belongs to, or "".
+std::string platformFromPath(const std::string &docUri) {
+    namespace fs = std::filesystem;
+    if (g_strideRoot.empty()) return "";
+    std::error_code ec;
+    fs::path platformsDir = fs::weakly_canonical(fs::path(g_strideRoot) / "platforms", ec);
+    if (ec) return "";
+    fs::path absDir = fs::weakly_canonical(fs::path(uriToPath(docUri)).parent_path(), ec);
+    if (ec) return "";
+    fs::path rel = absDir.lexically_relative(platformsDir);
+    if (rel.empty() || *rel.begin() == ".." || *rel.begin() == ".") return "";
+    return rel.begin()->string();
+}
+
+// What a program file next to a hardware rig says about it: its `use P ... on X`
+// lines and its imports. Parsed once per file version.
+struct ProgramFileInfo {
+    std::filesystem::file_time_type mtime;
+    std::vector<std::pair<std::string, std::vector<std::string>>> uses; // platform, `on` names
+    std::vector<std::string> imports;
+};
+std::map<std::string, ProgramFileInfo> g_programFileCache;
+
+const ProgramFileInfo *programFileInfo(const std::filesystem::path &file) {
+    std::error_code ec;
+    auto mtime = std::filesystem::last_write_time(file, ec);
+    if (ec) return nullptr;
+    std::string key = file.generic_string();
+    auto it = g_programFileCache.find(key);
+    if (it != g_programFileCache.end() && it->second.mtime == mtime) return &it->second;
+
+    ProgramFileInfo info;
+    info.mtime = mtime;
+    if (ASTNode tree = AST::parseFile(file.string().c_str(), file.string().c_str())) {
+        for (const auto &child : tree->getChildren()) {
+            if (!child) continue;
+            if (child->getNodeType() == AST::Platform) {
+                auto sys = std::static_pointer_cast<SystemNode>(child);
+                info.uses.emplace_back(sys->platformName(), sys->hwPlatforms());
+            } else if (child->getNodeType() == AST::Import) {
+                info.imports.push_back(std::static_pointer_cast<ImportNode>(child)->importName());
+            }
+        }
+    }
+    return &(g_programFileCache[key] = std::move(info));
+}
+
+// The platforms of the programs that use this file as their hardware, the way the
+// compiler gives a rig its platform. A rig has no `use` of its own: the program
+// says `use AVR version 1.0 on BlinkRig`, the hardware resolver looks for
+// BlinkRig.stride in the program's directory, and the rig's imports are read with
+// the program's include paths (platforms/AVR/...). So look at the programs in this
+// file's directory, as the compiler finds the rig there:
+//  - one whose `use P ... on <Name>` names this file (its stem, package or a
+//    hardwareBoard/device it declares) gives P;
+//  - otherwise one that imports this file and uses a single platform gives that.
+std::vector<std::string> platformsFromUsingPrograms(const std::string &docUri, ASTNode docTree) {
+    namespace fs = std::filesystem;
+    fs::path docPath = fs::path(uriToPath(docUri));
+    std::unordered_set<std::string> names{docPath.stem().string()};
+    if (docTree) {
+        for (const auto &pkg : ASTQuery::getPackageNodes(docTree)) {
+            const auto &segs = pkg->packageSegments();
+            if (!segs.empty()) names.insert(segs.back());
+        }
+        for (const auto &child : docTree->getChildren()) {
+            if (auto decl = std::dynamic_pointer_cast<DeclarationNode>(child)) {
+                const std::string &t = decl->getEntityType();
+                if (t == "hardwareBoard" || t == "device") names.insert(decl->getName());
+            }
+        }
+    }
+
+    std::vector<std::string> onMatches, importMatches;
+    auto addUnique = [](std::vector<std::string> &v, const std::string &s) {
+        if (!s.empty() && std::find(v.begin(), v.end(), s) == v.end()) v.push_back(s);
+    };
+    std::error_code ec;
+    for (const auto &entry : fs::directory_iterator(docPath.parent_path(), ec)) {
+        if (!entry.is_regular_file(ec) || entry.path().extension() != ".stride") continue;
+        if (fs::equivalent(entry.path(), docPath, ec)) continue;
+        const ProgramFileInfo *info = programFileInfo(entry.path());
+        if (!info || info->uses.empty()) continue;
+        for (const auto &[platform, onNames] : info->uses) {
+            for (const auto &on : onNames) {
+                if (names.count(on)) addUnique(onMatches, platform);
+            }
+        }
+        std::unordered_set<std::string> usedPlatforms;
+        for (const auto &use : info->uses) usedPlatforms.insert(use.first);
+        bool importsDoc = std::any_of(info->imports.begin(), info->imports.end(),
+                                      [&](const std::string &n) { return names.count(n) > 0; });
+        if (importsDoc && usedPlatforms.size() == 1) addUnique(importMatches, *usedPlatforms.begin());
+    }
+    return onMatches.empty() ? importMatches : onMatches;
+}
+
+// Directories an `import X` in this document is looked up in, in order. Mirrors the
+// compiler (PlatformInitializer + StrideLibrary): the program's own directory, the
+// platform's boards/devices/cores (plus resources), strideroot/cores, then the
+// library. Nested imports use the same list. The platform comes from `use <P>`; for
+// a file inside strideroot/platforms/<P>/..., from its location; and for a hardware
+// rig with no `use`, from the programs that use it (platformsFromUsingPrograms).
+std::vector<std::filesystem::path> getImportSearchDirs(const std::string &docUri, ASTNode docTree) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> dirs;
+    std::unordered_set<std::string> seen;
+    auto add = [&](const fs::path &d) {
+        std::error_code ec;
+        if (d.empty() || !fs::is_directory(d, ec)) return;
+        fs::path canon = fs::weakly_canonical(d, ec);
+        std::string key = (ec ? d : canon).generic_string();
+#ifdef _WIN32
+        std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+#endif
+        if (seen.insert(key).second) dirs.push_back(d);
+    };
+
+    fs::path currentDir = fs::path(uriToPath(docUri)).parent_path();
+    add(currentDir);
+
+    if (!g_strideRoot.empty()) {
+        fs::path root(g_strideRoot);
+        std::vector<std::string> platformNames;
+        if (docTree) {
+            for (const auto &child : docTree->getChildren()) {
+                if (child && child->getNodeType() == AST::Platform) {
+                    auto sys = std::static_pointer_cast<SystemNode>(child);
+                    if (!sys->platformName().empty()) platformNames.push_back(sys->platformName());
+                }
+            }
+        }
+        std::string pathPlatform = platformFromPath(docUri);
+        if (!pathPlatform.empty()) platformNames.push_back(pathPlatform);
+        if (platformNames.empty()) {
+            platformNames = platformsFromUsingPrograms(docUri, docTree);
+        }
+        for (const auto &p : platformNames) {
+            fs::path pDir = root / "platforms" / p;
+            for (const char *sub : {"boards", "devices", "cores", "resources"}) {
+                add(pDir / sub);
+            }
+            add(pDir);
+        }
+        add(root / "cores");
+        add(root);
+        add(root / "library" / "1.0");
+    }
+    for (const auto &pDir : getPlatformLibDirs(docTree)) {
+        add(pDir);
+    }
+    // Last resort: every platform's hardware folders, for a hardware file no program
+    // next to it uses yet (a new rig, or one whose program lives elsewhere). Board and
+    // device names are unique across platforms, and the folders known to apply come first.
+    if (!g_strideRoot.empty()) {
+        std::error_code ec;
+        fs::path platformsDir = fs::path(g_strideRoot) / "platforms";
+        std::vector<fs::path> platformDirs;
+        for (const auto &entry : fs::directory_iterator(platformsDir, ec)) {
+            if (entry.is_directory(ec)) platformDirs.push_back(entry.path());
+        }
+        std::sort(platformDirs.begin(), platformDirs.end());
+        for (const auto &pDir : platformDirs) {
+            for (const char *sub : {"boards", "devices", "cores", "resources"}) {
+                add(pDir / sub);
+            }
+        }
+    }
+    return dirs;
+}
+
+// Declarations from a `package X` file are reached both as `Name` and as `X::Name`
+// (a rig says `overlays: ArduinoUno` and `pin: ArduinoUno::D2`). ASTQuery matches a
+// namespace exactly, so the imported tree holds each such declaration twice: as
+// parsed, and as a copy tagged with the package's namespace. Imported trees are
+// cached for the session, so their copies are cached by node too.
+std::map<std::string, std::vector<std::string>> g_filePackages; // parsed filename -> package
+std::map<const AST *, ASTNode> g_namespacedCopies;
+
+void recordFilePackage(const std::string &filename, ASTNode fileTree) {
+    if (!fileTree) return;
+    auto packages = ASTQuery::getPackageNodes(fileTree);
+    g_filePackages[filename] = packages.empty() ? std::vector<std::string>{}
+                                                : packages[0]->packageSegments();
+}
+
+const std::vector<std::string> *packageOf(const ASTNode &decl) {
+    if (!decl) return nullptr;
+    auto it = g_filePackages.find(decl->getFilename());
+    return (it == g_filePackages.end() || it->second.empty()) ? nullptr : &it->second;
+}
+
+// Adds `decl` to `tree`, plus its namespaced copy when it comes from a package.
+void addImportedDeclaration(ASTNode tree, const ASTNode &decl) {
+    tree->addChild(decl);
+    const std::vector<std::string> *segs = packageOf(decl);
+    if (!segs || decl->getCompilerProperty("namespaceTree")) return;
+    auto it = g_namespacedCopies.find(decl.get());
+    if (it == g_namespacedCopies.end()) {
+        ASTNode copy = decl->deepCopy();
+        for (const auto &seg : *segs) {
+            copy->appendToPropertyValue("namespaceTree",
+                                        std::make_shared<ValueNode>(seg, __FILE__, __LINE__));
+        }
+        it = g_namespacedCopies.emplace(decl.get(), copy).first;
+    }
+    tree->addChild(it->second);
+}
+
+// Hardware layers (hardwareBoard, device) name an `overlays:` chain, and the
+// hardware resolver puts the members of every layer's lists (ports, peripherals,
+// pins, resources, ...) in scope, so a board can say `port: GPIOA` for a port its
+// device family declares. Make those members visible by adding them to the
+// imported tree. A name already declared at top level, or by a nearer layer, wins.
+void addOverlayMembers(ASTNode docTree, ASTNode importedTree) {
+    if (!docTree || !importedTree) return;
+    std::map<std::string, std::shared_ptr<DeclarationNode>> layersByName;
+    std::unordered_set<std::string> declared;
+    auto indexTree = [&](ASTNode tree) {
+        for (const auto &child : tree->getChildren()) {
+            if (auto decl = std::dynamic_pointer_cast<DeclarationNode>(child)) {
+                declared.insert(decl->getName());
+                layersByName.emplace(decl->getName(), decl);
+            }
+        }
+    };
+    indexTree(docTree);
+    indexTree(importedTree);
+
+    auto overlayNames = [](const std::shared_ptr<DeclarationNode> &decl) {
+        std::vector<std::string> names;
+        ASTNode v = decl->getPropertyValue("overlays");
+        if (!v) return names;
+        std::vector<ASTNode> items = v->getNodeType() == AST::List ? v->getChildren() : std::vector<ASTNode>{v};
+        for (const auto &item : items) {
+            if (auto ent = std::dynamic_pointer_cast<EntityNode>(item)) names.push_back(ent->getName());
+        }
+        return names;
+    };
+
+    // A layer's own members are in scope too (a board's console names its own pins).
+    std::vector<std::string> queue;
+    for (const auto &child : docTree->getChildren()) {
+        if (auto decl = std::dynamic_pointer_cast<DeclarationNode>(child)) {
+            if (decl->getPropertyValue("overlays")) queue.push_back(decl->getName());
+        }
+    }
+    std::unordered_set<std::string> visitedLayers;
+    // Breadth-first, so nearer layers claim a member name before farther ones.
+    for (size_t i = 0; i < queue.size(); ++i) {
+        const std::string layerName = queue[i];
+        if (!visitedLayers.insert(layerName).second) continue;
+        auto it = layersByName.find(layerName);
+        if (it == layersByName.end()) continue;
+        for (const auto &prop : it->second->getProperties()) {
+            ASTNode v = prop->getValue();
+            if (!v || v->getNodeType() != AST::List) continue;
+            for (const auto &item : v->getChildren()) {
+                auto member = std::dynamic_pointer_cast<DeclarationNode>(item);
+                if (member && declared.insert(member->getName()).second) {
+                    addImportedDeclaration(importedTree, member);
+                }
+            }
+        }
+        for (const auto &n : overlayNames(it->second)) queue.push_back(n);
+    }
+}
+
 void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode importedTree,
                             std::map<std::string, ASTNode> *importedByNs = nullptr) {
     if (!docTree || !importedTree) return;
     if (importedByNs) importedByNs->clear();
-    std::string currentPath = uriToPath(docUri);
-    std::filesystem::path currentFilePath(currentPath);
-    std::filesystem::path currentDir = currentFilePath.parent_path();
 
-    std::vector<std::filesystem::path> searchDirs;
-    if (!currentDir.empty() && std::filesystem::exists(currentDir)) {
-        searchDirs.push_back(currentDir);
-    }
-    if (!g_strideRoot.empty()) {
-        searchDirs.push_back(std::filesystem::path(g_strideRoot));
-        searchDirs.push_back(std::filesystem::path(g_strideRoot) / "library" / "1.0");
-    }
-    for (const auto &pDir : getPlatformLibDirs(docTree)) {
-        searchDirs.push_back(pDir);
-    }
+    std::vector<std::filesystem::path> searchDirs = getImportSearchDirs(docUri, docTree);
 
     std::unordered_set<std::string> visited;
     std::vector<std::string> queue;
     std::map<std::string, std::vector<std::string>> directNsMap;
+
+    // Board, device and resource files inside a platform are read together with
+    // that platform's Platform.stride (which declares the platform itself), so make
+    // it an implicit import. Platform.stride is found in the platform directory.
+    if (!platformFromPath(docUri).empty() &&
+        std::filesystem::path(uriToPath(docUri)).filename() != "Platform.stride") {
+        queue.push_back("Platform");
+    }
 
     for (const auto &child : docTree->getChildren()) {
         if (child->getNodeType() == AST::Import) {
@@ -228,11 +491,12 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
                         } else {
                             fwTree = AST::parseFile(fwFile.string().c_str(), fwFile.string().c_str());
                             if (fwTree) g_importCache[pathKey] = fwTree;
+                            recordFilePackage(fwFile.string(), fwTree);
                         }
                         if (fwTree) {
                             for (const auto &fc : fwTree->getChildren()) {
                                 if (fc->getNodeType() == AST::Declaration || fc->getNodeType() == AST::ArrayDeclaration) {
-                                    importedTree->addChild(fc);
+                                    addImportedDeclaration(importedTree, fc);
                                 } else if (fc->getNodeType() == AST::Import) {
                                     auto subImp = std::static_pointer_cast<ImportNode>(fc);
                                     if (!visited.count(subImp->importName())) {
@@ -278,6 +542,7 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
             if (impTree) {
                 g_importCache[pathKey] = impTree;
             }
+            recordFilePackage(foundPath.string(), impTree);
         }
 
         if (impTree) {
@@ -291,7 +556,7 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
             }
             for (const auto &child : impTree->getChildren()) {
                 if (child->getNodeType() == AST::Declaration || child->getNodeType() == AST::ArrayDeclaration) {
-                    importedTree->addChild(child);
+                    addImportedDeclaration(importedTree, child);
                 } else if (child->getNodeType() == AST::Import) {
                     auto subImp = std::static_pointer_cast<ImportNode>(child);
                     if (!visited.count(subImp->importName())) {
@@ -301,6 +566,8 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
             }
         }
     }
+
+    addOverlayMembers(docTree, importedTree);
 }
 
 std::string extractMetaDoc(ASTNode node) {
@@ -705,9 +972,6 @@ void analyzeDocument(DocumentState &doc) {
     std::filesystem::path currentFilePath(currentPath);
     std::filesystem::path currentDir = currentFilePath.parent_path();
     std::vector<std::string> importPaths;
-    if (!currentDir.empty() && std::filesystem::exists(currentDir)) {
-        importPaths.push_back(currentDir.string());
-    }
 
     std::string tempFile = getTempFilePath();
     {
@@ -720,6 +984,9 @@ void analyzeDocument(DocumentState &doc) {
     if (doc.tree) {
         doc.importedTree = std::make_shared<AST>();
         loadImportsForDocument(doc.uri, doc.tree, doc.importedTree, &doc.importedByNs);
+        for (const auto &d : getImportSearchDirs(doc.uri, doc.tree)) {
+            importPaths.push_back(d.string());
+        }
 
         // 0. Resolve features and conditional compilation on a working validation AST
         ASTNode valTree = AST::parseFile(tempFile.c_str(), currentPath.c_str());
@@ -776,7 +1043,15 @@ void analyzeDocument(DocumentState &doc) {
         try {
             std::vector<LangError> valErrors;
             ASTValidation::validateTypes(sourceForValidation, valErrors, {}, combinedTree, {}, "");
-            doc.errors.insert(doc.errors.end(), valErrors.begin(), valErrors.end());
+            for (const auto &err : valErrors) {
+                // A bare record value (`clocks: { ... }`) parses as a declaration with
+                // no type; validateTypes reports it as unknown type ''. It is not an error.
+                if (err.type == LangError::UnknownType &&
+                    (err.errorTokens.empty() || err.errorTokens[0].empty())) {
+                    continue;
+                }
+                doc.errors.push_back(err);
+            }
         } catch (...) {
             // Safety catch
         }
@@ -799,7 +1074,26 @@ void analyzeDocument(DocumentState &doc) {
         // 3. Run CodeResolver and full CodeValidator on resolved AST.
         // Validates symbol uniqueness, array bounds/sizes, stream sizes, constraints,
         // and detects lossy conversions.
-        if (!g_strideRoot.empty() && doc.errors.empty() && valTree) {
+        // Hardware description files are read by the hardware resolver, not compiled as
+        // programs, and resolving them needs the platform of the program that uses them,
+        // so they skip this stage: files under strideroot/platforms, and files with no
+        // `use` of their own that declare hardware (a rig next to its program).
+        bool isHardwareFile = !platformFromPath(doc.uri).empty();
+        if (!isHardwareFile) {
+            bool hasUse = false, declaresHardware = false;
+            for (const auto &child : doc.tree->getChildren()) {
+                if (!child) continue;
+                if (child->getNodeType() == AST::Platform) hasUse = true;
+                if (auto decl = std::dynamic_pointer_cast<DeclarationNode>(child)) {
+                    const std::string &t = decl->getEntityType();
+                    if (t == "hardwareBoard" || t == "device" || t == "platform" || t == "gpioPin") {
+                        declaresHardware = true;
+                    }
+                }
+            }
+            isHardwareFile = !hasUse && declaresHardware;
+        }
+        if (!g_strideRoot.empty() && doc.errors.empty() && valTree && !isHardwareFile) {
             try {
                 ASTFunctions::preprocess(valTree, nullptr, importPaths, g_strideRoot);
                 CodeResolver resolver(valTree, g_strideRoot);
@@ -2250,15 +2544,8 @@ void handleCompletion(const std::string &id, const std::string &uri = "", int li
         }
         if (targetImport.empty()) targetImport = nsName;
 
-        std::string currentPath = uriToPath(uri);
-        std::filesystem::path curDir = std::filesystem::path(currentPath).parent_path();
-        std::string sRoot = findStrideRoot(uri);
-        std::vector<std::filesystem::path> candDirs;
-        if (!curDir.empty() && std::filesystem::exists(curDir)) candDirs.push_back(curDir);
-        if (!sRoot.empty()) {
-            candDirs.push_back(std::filesystem::path(sRoot));
-            candDirs.push_back(std::filesystem::path(sRoot) / "library" / "1.0");
-        }
+        std::vector<std::filesystem::path> candDirs = getImportSearchDirs(
+            uri, itDoc != openDocuments.end() ? itDoc->second.tree : nullptr);
 
         std::vector<std::filesystem::path> targetFiles;
         for (const auto &d : candDirs) {
@@ -2642,13 +2929,8 @@ void handleDefinition(const std::string &id, const std::string &uri, int line, i
                         currentDir / token,
                         currentDir / token / (token + ".stride")
                     };
-                    if (!sRoot.empty()) {
-                        candidates.push_back(std::filesystem::path(sRoot) / (token + ".stride"));
-                        candidates.push_back(std::filesystem::path(sRoot) / "library" / (token + ".stride"));
-                        candidates.push_back(std::filesystem::path(sRoot) / "library" / "1.0" / (token + ".stride"));
-                    }
-                    for (const auto &pDir : getPlatformLibDirs(it->second.tree)) {
-                        candidates.push_back(pDir / (token + ".stride"));
+                    for (const auto &d : getImportSearchDirs(uri, it->second.tree)) {
+                        candidates.push_back(d / (token + ".stride"));
                     }
                     if (it->second.tree && lineText.find("use") != std::string::npos && !sRoot.empty()) {
                         for (const auto &child : it->second.tree->getChildren()) {
