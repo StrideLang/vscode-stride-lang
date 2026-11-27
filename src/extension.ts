@@ -5302,6 +5302,18 @@ const LAST_F5_ACTION_STATE_KEY = 'stride.lastF5Action';
 let variantStatusBarItem: StatusBarItem | undefined;
 let uploadMethodStatusBarItem: StatusBarItem | undefined;
 
+// Upload methods offered by `stride.selectUploadMethod` and shown in the status bar.
+// The value is passed to `stride flash --upload-method=<value>` ('auto' passes nothing).
+const UPLOAD_METHOD_CHOICES: Array<{ value: string; label: string; description: string }> = [
+    { value: 'auto', label: 'Auto (default)', description: 'Use the board default, or the stride.uploadMethod / stride.probe settings' },
+    { value: 'swd', label: 'SWD Probe', description: 'Flash via OpenOCD SWD debug probe (--upload-method=swd)' },
+    { value: 'picotool', label: 'USB (picotool)', description: 'Flash RP2040/RP2350 over USB BOOTSEL (--upload-method=picotool)' },
+    { value: 'openocd', label: 'openocd', description: 'Flash via OpenOCD SWD/JTAG (--upload-method=openocd)' },
+    { value: 'probe-rs', label: 'probe-rs', description: 'Flash via probe-rs (--upload-method=probe-rs)' },
+    { value: 'avrdude', label: 'avrdude', description: 'Flash AVR targets via avrdude (--upload-method=avrdude)' },
+    { value: 'arduino-cli', label: 'arduino-cli', description: 'Flash via arduino-cli (--upload-method=arduino-cli)' }
+];
+
 function getPerFileUploadMethod(filePath: string): string {
     if (!extensionContext || !filePath) {
         return '';
@@ -5336,7 +5348,7 @@ function updateUploadMethodStatusBar(doc?: TextDocument): void {
         return;
     }
     const method = getPerFileUploadMethod(activeDoc.fileName);
-    const label = method === 'swd' ? 'SWD Probe' : (method === 'picotool' ? 'USB (picotool)' : 'Auto');
+    const label = UPLOAD_METHOD_CHOICES.find(c => c.value === (method || 'auto'))?.label ?? method;
     uploadMethodStatusBarItem.text = `$(plug) ${label}`;
     uploadMethodStatusBarItem.tooltip = 'Select Stride upload method for this file';
     uploadMethodStatusBarItem.show();
@@ -6028,69 +6040,6 @@ function registerDebugAndExecutionCommands(context: ExtensionContext): void {
             }
             updateVariantStatusBar(activeDoc);
         }),
-        commands.registerCommand('stride.selectUploadMethod', async () => {
-            const strideConfig = workspace.getConfiguration('stride');
-            const currentMethod = (strideConfig.get<string>('uploadMethod') || 'auto').trim();
-            const currentProbe = strideConfig.get<boolean>('probe') === true;
-
-            const items: Array<QuickPickItem & { uploadMethod: string; probe: boolean }> = [
-                {
-                    label: `${currentMethod === 'auto' && !currentProbe ? '$(check) ' : ''}Auto (board default)`,
-                    description: 'Use the board\'s default upload method (e.g. picotool / BOOTSEL for Pico)',
-                    uploadMethod: 'auto',
-                    probe: false
-                },
-                {
-                    label: `${currentMethod === 'auto' && currentProbe ? '$(check) ' : ''}Debug Probe (--probe)`,
-                    description: 'Flash using the board\'s configured debug probe (e.g. OpenOCD / SWD)',
-                    uploadMethod: 'auto',
-                    probe: true
-                },
-                {
-                    label: `${currentMethod === 'picotool' ? '$(check) ' : ''}picotool (BOOTSEL)`,
-                    description: 'Flash RP2040/RP2350 over USB BOOTSEL (--upload-method=picotool)',
-                    uploadMethod: 'picotool',
-                    probe: false
-                },
-                {
-                    label: `${currentMethod === 'openocd' ? '$(check) ' : ''}openocd`,
-                    description: 'Flash via OpenOCD SWD/JTAG (--upload-method=openocd)',
-                    uploadMethod: 'openocd',
-                    probe: true
-                },
-                {
-                    label: `${currentMethod === 'probe-rs' ? '$(check) ' : ''}probe-rs`,
-                    description: 'Flash via probe-rs (--upload-method=probe-rs)',
-                    uploadMethod: 'probe-rs',
-                    probe: true
-                },
-                {
-                    label: `${currentMethod === 'avrdude' ? '$(check) ' : ''}avrdude`,
-                    description: 'Flash AVR targets via avrdude (--upload-method=avrdude)',
-                    uploadMethod: 'avrdude',
-                    probe: false
-                },
-                {
-                    label: `${currentMethod === 'arduino-cli' ? '$(check) ' : ''}arduino-cli`,
-                    description: 'Flash via arduino-cli (--upload-method=arduino-cli)',
-                    uploadMethod: 'arduino-cli',
-                    probe: false
-                }
-            ];
-
-            const picked = await window.showQuickPick(items, {
-                placeHolder: 'Select upload / flash method for Stride'
-            });
-            if (!picked) {
-                return;
-            }
-            await strideConfig.update('uploadMethod', picked.uploadMethod, true);
-            await strideConfig.update('probe', picked.probe, true);
-            const summary = picked.uploadMethod === 'auto'
-                ? (picked.probe ? 'Debug Probe (--probe)' : 'Auto (board default)')
-                : picked.uploadMethod;
-            window.showInformationMessage(`Stride upload method set to ${summary}`);
-        }),
         commands.registerCommand('stride.selectUploadMethod', async (uri?: Uri) => {
             const activeDoc = window.activeTextEditor?.document;
             const targetUri = uri ?? activeDoc?.uri;
@@ -6099,23 +6048,11 @@ function registerDebugAndExecutionCommands(context: ExtensionContext): void {
                 return;
             }
             const current = getPerFileUploadMethod(targetUri.fsPath) || 'auto';
-            const options: Array<QuickPickItem & { value: string }> = [
-                {
-                    label: `${current === 'auto' ? '$(check) ' : ''}Auto (default)`,
-                    description: 'Use board default (USB picotool / avrdude)',
-                    value: 'auto'
-                },
-                {
-                    label: `${current === 'swd' ? '$(check) ' : ''}SWD Probe (--probe)`,
-                    description: 'Flash via OpenOCD SWD debug probe',
-                    value: 'swd'
-                },
-                {
-                    label: `${current === 'picotool' ? '$(check) ' : ''}USB (picotool)`,
-                    description: 'Flash via picotool over USB',
-                    value: 'picotool'
-                }
-            ];
+            const options: Array<QuickPickItem & { value: string }> = UPLOAD_METHOD_CHOICES.map(c => ({
+                label: `${current === c.value ? '$(check) ' : ''}${c.label}`,
+                description: c.description,
+                value: c.value
+            }));
             const picked = await window.showQuickPick(options, {
                 placeHolder: `Select upload method for ${path.basename(targetUri.fsPath)}`
             });

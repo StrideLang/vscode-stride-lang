@@ -130,17 +130,12 @@
             },
             {
                 "command": "stride.selectUploadMethod",
-                "title": "Stride: Select Upload / Flash Method",
+                "title": "Stride: Select Upload / Flash Method for File",
                 "category": "Stride"
             },
             {
                 "command": "stride.selectVariant",
                 "title": "Stride: Select Variant",
-                "category": "Stride"
-            },
-            {
-                "command": "stride.selectUploadMethod",
-                "title": "Stride: Select Upload Method (Probe / USB)",
                 "category": "Stride"
             }
         ],
