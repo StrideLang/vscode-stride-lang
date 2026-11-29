@@ -273,7 +273,8 @@ std::vector<std::string> platformsFromUsingPrograms(const std::string &docUri, A
 
 // Directories an `import X` in this document is looked up in, in order. Mirrors the
 // compiler (PlatformInitializer + StrideLibrary): the program's own directory, the
-// platform's boards/devices/cores (plus resources), strideroot/cores, then the
+// platform's folders (resources, and boards/devices/cores in roots laid out before
+// hardware/ existed), every hardware/<family>/{boards,devices,cores}, then the
 // library. Nested imports use the same list. The platform comes from `use <P>`; for
 // a file inside strideroot/platforms/<P>/..., from its location; and for a hardware
 // rig with no `use`, from the programs that use it (platformsFromUsingPrograms).
@@ -317,6 +318,19 @@ std::vector<std::filesystem::path> getImportSearchDirs(const std::string &docUri
                 add(pDir / sub);
             }
             add(pDir);
+        }
+        // Boards, devices and cores belong to no platform: they live in
+        // hardware/<family>/, all searched (names are unique across families).
+        std::error_code hwEc;
+        std::vector<fs::path> families;
+        for (const auto &entry : fs::directory_iterator(root / "hardware", hwEc)) {
+            if (entry.is_directory(hwEc)) families.push_back(entry.path());
+        }
+        std::sort(families.begin(), families.end());
+        for (const auto &family : families) {
+            for (const char *sub : {"boards", "devices", "cores"}) {
+                add(family / sub);
+            }
         }
         add(root / "cores");
         add(root);
