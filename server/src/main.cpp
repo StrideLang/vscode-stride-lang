@@ -150,7 +150,6 @@ struct DocumentState {
 
 std::map<std::string, DocumentState> openDocuments;
 extern std::string g_strideRoot;
-std::map<std::string, ASTNode> g_importCache;
 
 std::vector<std::filesystem::path> getPlatformLibDirs(ASTNode docTree) {
     std::vector<std::filesystem::path> dirs;
@@ -278,6 +277,10 @@ std::vector<std::string> platformsFromUsingPrograms(const std::string &docUri, A
 // library. Nested imports use the same list. The platform comes from `use <P>`; for
 // a file inside strideroot/platforms/<P>/..., from its location; and for a hardware
 // rig with no `use`, from the programs that use it (platformsFromUsingPrograms).
+// Extra import directories from the client (`stride.includePaths`), passed as -I
+// like the compiler's. Searched right after the document's own directory.
+std::vector<std::string> g_includePaths;
+
 std::vector<std::filesystem::path> getImportSearchDirs(const std::string &docUri, ASTNode docTree) {
     namespace fs = std::filesystem;
     std::vector<fs::path> dirs;
@@ -295,6 +298,7 @@ std::vector<std::filesystem::path> getImportSearchDirs(const std::string &docUri
 
     fs::path currentDir = fs::path(uriToPath(docUri)).parent_path();
     add(currentDir);
+    for (const auto &inc : g_includePaths) add(fs::path(inc));
 
     if (!g_strideRoot.empty()) {
         fs::path root(g_strideRoot);
@@ -365,7 +369,9 @@ std::vector<std::filesystem::path> getImportSearchDirs(const std::string &docUri
 // parsed, and as a copy tagged with the package's namespace. Imported trees are
 // cached for the session, so their copies are cached by node too.
 std::map<std::string, std::vector<std::string>> g_filePackages; // parsed filename -> package
-std::map<const AST *, ASTNode> g_namespacedCopies;
+// Keyed by node address; the weak pointer tells a live node from a new one that
+// reuses a freed address (imported trees are replaced when their file changes).
+std::map<const AST *, std::pair<std::weak_ptr<AST>, ASTNode>> g_namespacedCopies;
 
 void recordFilePackage(const std::string &filename, ASTNode fileTree) {
     if (!fileTree) return;
@@ -386,15 +392,46 @@ void addImportedDeclaration(ASTNode tree, const ASTNode &decl) {
     const std::vector<std::string> *segs = packageOf(decl);
     if (!segs || decl->getCompilerProperty("namespaceTree")) return;
     auto it = g_namespacedCopies.find(decl.get());
-    if (it == g_namespacedCopies.end()) {
+    if (it == g_namespacedCopies.end() || it->second.first.lock() != decl) {
         ASTNode copy = decl->deepCopy();
         for (const auto &seg : *segs) {
             copy->appendToPropertyValue("namespaceTree",
                                         std::make_shared<ValueNode>(seg, __FILE__, __LINE__));
         }
-        it = g_namespacedCopies.emplace(decl.get(), copy).first;
+        it = g_namespacedCopies.insert_or_assign(decl.get(), std::make_pair(std::weak_ptr<AST>(decl), copy)).first;
     }
-    tree->addChild(it->second);
+    tree->addChild(it->second.second);
+}
+
+// Imported files, parsed once per version on disk: a file is parsed again when
+// its modification time changes, so edits to an import show up without a restart.
+struct ImportCacheEntry {
+    std::filesystem::file_time_type mtime;
+    ASTNode tree;
+};
+std::map<std::string, ImportCacheEntry> g_importCache;
+
+ASTNode parseImportFile(const std::filesystem::path &file) {
+    std::error_code ec;
+    std::string key = std::filesystem::canonical(file, ec).string();
+    if (ec) key = file.string();
+    auto mtime = std::filesystem::last_write_time(file, ec);
+    auto it = g_importCache.find(key);
+    if (it != g_importCache.end() && !ec && it->second.mtime == mtime) return it->second.tree;
+
+    ASTNode tree = AST::parseFile(file.string().c_str(), file.string().c_str());
+    recordFilePackage(file.string(), tree);
+    const bool replaced = it != g_importCache.end();
+    if (tree) g_importCache[key] = {mtime, tree};
+    else if (replaced) g_importCache.erase(it);
+    if (replaced) {
+        // Drop copies of nodes nothing holds any more (the old tree's, once the
+        // documents that imported it have been analysed again).
+        for (auto c = g_namespacedCopies.begin(); c != g_namespacedCopies.end();) {
+            c = c->second.first.expired() ? g_namespacedCopies.erase(c) : std::next(c);
+        }
+    }
+    return tree;
 }
 
 // Hardware layers (hardwareBoard, device) name an `overlays:` chain, and the
@@ -495,18 +532,7 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
                 for (const char *pf : {"Framework.stride", "Domains.stride"}) {
                     std::filesystem::path fwFile = pDir / pf;
                     if (std::filesystem::exists(fwFile) && std::filesystem::is_regular_file(fwFile)) {
-                        std::error_code ec;
-                        std::string pathKey = std::filesystem::canonical(fwFile, ec).string();
-                        if (ec) pathKey = fwFile.string();
-                        ASTNode fwTree = nullptr;
-                        auto itCache = g_importCache.find(pathKey);
-                        if (itCache != g_importCache.end()) {
-                            fwTree = itCache->second;
-                        } else {
-                            fwTree = AST::parseFile(fwFile.string().c_str(), fwFile.string().c_str());
-                            if (fwTree) g_importCache[pathKey] = fwTree;
-                            recordFilePackage(fwFile.string(), fwTree);
-                        }
+                        ASTNode fwTree = parseImportFile(fwFile);
                         if (fwTree) {
                             for (const auto &fc : fwTree->getChildren()) {
                                 if (fc->getNodeType() == AST::Declaration || fc->getNodeType() == AST::ArrayDeclaration) {
@@ -543,21 +569,7 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
 
         if (foundPath.empty()) continue;
 
-        std::error_code ec;
-        std::string pathKey = std::filesystem::canonical(foundPath, ec).string();
-        if (ec) pathKey = foundPath.string();
-
-        ASTNode impTree = nullptr;
-        auto itCache = g_importCache.find(pathKey);
-        if (itCache != g_importCache.end()) {
-            impTree = itCache->second;
-        } else {
-            impTree = AST::parseFile(foundPath.string().c_str(), foundPath.string().c_str());
-            if (impTree) {
-                g_importCache[pathKey] = impTree;
-            }
-            recordFilePackage(foundPath.string(), impTree);
-        }
+        ASTNode impTree = parseImportFile(foundPath);
 
         if (impTree) {
             if (importedByNs) {
@@ -981,6 +993,22 @@ static bool safeResolveProcess(CodeResolver *resolver) {
 }
 #endif
 
+// DigitalIO::DigitalOut, DigitalIn and Led take `pin: Rig::Name`, which is no
+// port of theirs: the compiler's GPIO pass (GpioConfigurator) replaces it with the
+// pin's address ports before validation. The server runs the validator without
+// that pass, so it would report `pin` as an invalid port.
+bool isCompilerFilledPinPort(const LangError &err) {
+    if (err.type != LangError::InvalidPort || err.errorTokens.size() < 2) return false;
+    if (err.errorTokens[1] != "pin") return false;
+    std::string type = err.errorTokens[0];
+    auto sep = type.rfind("::");
+    if (sep != std::string::npos) {
+        if (type.substr(0, sep) != "DigitalIO") return false;
+        type = type.substr(sep + 2);
+    }
+    return type == "DigitalOut" || type == "DigitalIn" || type == "Led";
+}
+
 void analyzeDocument(DocumentState &doc) {
     std::string currentPath = uriToPath(doc.uri);
     std::filesystem::path currentFilePath(currentPath);
@@ -1145,6 +1173,7 @@ void analyzeDocument(DocumentState &doc) {
     std::vector<LangError> uniqueErrors;
     std::set<std::tuple<int, int, std::string>> seenErrors;
     for (const auto &err : doc.errors) {
+        if (isCompilerFilledPinPort(err)) continue;
         std::string tokStr;
         for (const auto &t : err.errorTokens) tokStr += t + ";";
         auto key = std::make_tuple((int)err.type, err.lineNumber, tokStr);
@@ -2578,15 +2607,7 @@ void handleCompletion(const std::string &id, const std::string &uri = "", int li
         }
 
         for (const auto &tf : targetFiles) {
-            std::string pathKey = tf.string();
-            ASTNode impTree = nullptr;
-            auto itCache = g_importCache.find(pathKey);
-            if (itCache != g_importCache.end()) {
-                impTree = itCache->second;
-            } else {
-                impTree = AST::parseFile(tf.string().c_str(), tf.string().c_str());
-                if (impTree) g_importCache[pathKey] = impTree;
-            }
+            ASTNode impTree = parseImportFile(tf);
             if (impTree) {
                 for (const auto &child : impTree->getChildren()) {
                     auto decl = std::dynamic_pointer_cast<DeclarationNode>(child);
@@ -3139,6 +3160,10 @@ int main(int argc, char **argv) {
             explicitRoot = argv[++i];
         } else if (arg.rfind("--strideroot=", 0) == 0) {
             explicitRoot = arg.substr(13);
+        } else if (arg == "-I" && i + 1 < argc) {
+            g_includePaths.push_back(argv[++i]);
+        } else if (arg.rfind("-I", 0) == 0 && arg.size() > 2) {
+            g_includePaths.push_back(arg.substr(2));
         }
     }
 
@@ -3204,6 +3229,13 @@ int main(int argc, char **argv) {
             auto it = openDocuments.find(uri);
             if (it != openDocuments.end()) {
                 analyzeDocument(it->second);
+            }
+        } else if (method == "workspace/didChangeWatchedFiles") {
+            // A .stride file changed on disk: open documents may import it. Their
+            // imports are re-read by modification time, so analysing them again
+            // picks the change up.
+            for (auto &entry : openDocuments) {
+                analyzeDocument(entry.second);
             }
         } else if (method == "textDocument/didClose") {
             std::string uri = getJsonStringField(message, "uri");

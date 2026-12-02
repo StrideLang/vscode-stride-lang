@@ -62,6 +62,7 @@ import { provideDocumentFormattingEdits, provideDocumentRangeFormattingEdits } f
 let client: LanguageClient | undefined;
 let extensionContext: ExtensionContext | undefined;
 let fallbackProvidersRegistered = false;
+let deactivating = false;
 
 function findServerBinary(context: ExtensionContext): string | undefined {
     const config = workspace.getConfiguration('stride');
@@ -1785,6 +1786,26 @@ function getEffectiveStrideRoot(): string | undefined {
     }
 
     return undefined;
+}
+
+// `stride.includePaths`, as absolute directories. Relative entries and
+// ${workspaceFolder} resolve against the first workspace folder. They reach the
+// language server and the compiler as -I, after the file's own directory.
+function getIncludePaths(): string[] {
+    const entries = workspace.getConfiguration('stride').get<string[]>('includePaths') || [];
+    const base = workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const dirs: string[] = [];
+    for (const entry of entries) {
+        if (typeof entry !== 'string' || entry.trim().length === 0) continue;
+        let dir = entry.trim();
+        if (base) dir = dir.replace(/\${workspaceFolder}/g, base);
+        if (!path.isAbsolute(dir)) {
+            if (!base) continue;
+            dir = path.join(base, dir);
+        }
+        if (fs.existsSync(dir)) dirs.push(path.normalize(dir));
+    }
+    return dirs;
 }
 
 function getStrideRootDirs(): string[] {
@@ -5632,6 +5653,7 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
         if (effectiveStrideroot) {
             extraArgs.push(`--strideroot=${effectiveStrideroot}`);
         }
+        extraArgs.push(...getIncludePaths().map(d => `-I${d}`));
 
         appendStrideFeatureArgs(extraArgs, config, filePath);
 
@@ -5656,6 +5678,7 @@ async function executeStrideLaunchConfig(config: DebugConfiguration, targetUri?:
         if (effectiveStrideroot) {
             extraArgs.push(`--strideroot=${effectiveStrideroot}`);
         }
+        extraArgs.push(...getIncludePaths().map(d => `-I${d}`));
 
         const strideConfig = workspace.getConfiguration('stride');
         const boardOverride = config.boardOverride || strideConfig.get<string>('boardOverride');
@@ -6183,11 +6206,18 @@ export async function activate(context: ExtensionContext) {
         console.log(`Using Stride Root: ${effectiveStrideroot}`);
     }
 
+    const serverArgs = effectiveStrideroot ? [`--strideroot=${effectiveStrideroot}`] : [];
+    serverArgs.push(...getIncludePaths().map(d => `-I${d}`));
     const serverOptions: ServerOptions = {
         command: serverExecutable,
-        args: effectiveStrideroot ? [`--strideroot=${effectiveStrideroot}`] : [],
+        args: serverArgs,
         transport: TransportKind.stdio
     };
+
+    // Restart a crashed server a few times before giving up on it. Fall back to
+    // the built-in providers only then, and never while the extension is being
+    // deactivated (a reload closes the connection too).
+    const restartTimes: number[] = [];
 
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ scheme: 'file', language: 'stride' }],
@@ -6200,7 +6230,19 @@ export async function activate(context: ExtensionContext) {
                 return { action: ErrorAction.Continue };
             },
             closed: () => {
-                console.warn('Stride LSP server connection closed. Activating fallback providers.');
+                if (deactivating) {
+                    return { action: CloseAction.DoNotRestart, handled: true };
+                }
+                const now = Date.now();
+                while (restartTimes.length > 0 && now - restartTimes[0] > 3 * 60 * 1000) {
+                    restartTimes.shift();
+                }
+                if (restartTimes.length < 4) {
+                    restartTimes.push(now);
+                    console.warn('Stride LSP server connection closed. Restarting it.');
+                    return { action: CloseAction.Restart, handled: true };
+                }
+                console.warn('Stride LSP server closed 5 times in 3 minutes. Activating fallback providers.');
                 registerFallbackProviders(context);
                 return { action: CloseAction.DoNotRestart };
             }
@@ -6216,6 +6258,23 @@ export async function activate(context: ExtensionContext) {
 
     context.subscriptions.push(client);
 
+    // The server reads its strideroot and include paths at start: restart it
+    // when they change.
+    context.subscriptions.push(workspace.onDidChangeConfiguration(async e => {
+        if (!client || deactivating) return;
+        if (e.affectsConfiguration('stride.strideroot') || e.affectsConfiguration('stride.includePaths')) {
+            const root = getEffectiveStrideRoot();
+            const args = root ? [`--strideroot=${root}`] : [];
+            args.push(...getIncludePaths().map(d => `-I${d}`));
+            serverOptions.args = args;
+            try {
+                await client.restart();
+            } catch (err) {
+                console.error('Stride LSP server restart error:', err);
+            }
+        }
+    }));
+
     try {
         await client.start();
     } catch (err) {
@@ -6226,6 +6285,7 @@ export async function activate(context: ExtensionContext) {
 }
 
 export function deactivate(): Thenable<void> | undefined {
+    deactivating = true;
     if (!client) {
         return undefined;
     }
