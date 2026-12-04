@@ -3,7 +3,7 @@
         "prefix": "domain",
         "body": [
             "_domainDefinition ${1:RootDomain} {",
-            "\tframework: ${2:_JitFramework}",
+            "\tframework: ${2:_DesktopFramework}",
             "\trate: ${3:-1}",
             "\tsubstitutions: [ ]",
             "\tdomainIncludes: [ ]",

@@ -7,7 +7,7 @@ Comprehensive language support and Language Server for **[Stride](https://github
 - **Rich Syntax Highlighting**:
   - Declarations: `_domainDefinition`, `gameDefinition`, `module`, `reaction`, `loop`, `state`, `transition`, `platformModule`, `platformFunction`, `type`.
   - Blocks & Ports: `signal`, `switch`, `trigger`, `mainInputPort`, `mainOutputPort`, `propertyInputPort`, `propertyOutputPort`, `typeProperty`.
-  - Built-in Types: `_IntType`, `_RealType`, `_SwitchType`, `_StateType`, `_DomainDefinition`, `_Signal`, `_RootContext`, `_DomainFunction`, `_JitFramework`.
+  - Built-in Types: `_IntType`, `_RealType`, `_SwitchType`, `_StateType`, `_DomainDefinition`, `_Signal`, `_RootContext`, `_DomainFunction`, `_DesktopFramework`.
   - Operators: Stream operator (`>>`), arithmetic, logical (`&&`, `||`, `!`, `and`, `or`, `not`), bitwise (`&`, `|`, `~`), scope (`::`), and polymorphism annotations (`@`).
   - Numbers: Hexadecimal (`0xFF`), Floating-point (`3.14`), and Integers (`100`).
   - Constants: `on`, `off`, `none`.
