@@ -151,28 +151,6 @@ struct DocumentState {
 std::map<std::string, DocumentState> openDocuments;
 extern std::string g_strideRoot;
 
-std::vector<std::filesystem::path> getPlatformLibDirs(ASTNode docTree) {
-    std::vector<std::filesystem::path> dirs;
-    if (!docTree || g_strideRoot.empty()) return dirs;
-    std::unordered_set<std::string> seen;
-    for (const auto &child : docTree->getChildren()) {
-        if (child && child->getNodeType() == AST::Platform) {
-            auto sys = std::static_pointer_cast<SystemNode>(child);
-            std::string pName = sys->platformName();
-            if (pName.empty()) continue;
-            std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
-                ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
-                : "1.0";
-            std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
-            std::string key = pDir.generic_string();
-            if (seen.insert(key).second && std::filesystem::exists(pDir)) {
-                dirs.push_back(pDir);
-            }
-        }
-    }
-    return dirs;
-}
-
 // The platform a file inside <strideroot>/platforms/<P>/... belongs to, or "".
 std::string platformFromPath(const std::string &docUri) {
     namespace fs = std::filesystem;
@@ -185,6 +163,64 @@ std::string platformFromPath(const std::string &docUri) {
     fs::path rel = absDir.lexically_relative(platformsDir);
     if (rel.empty() || *rel.begin() == ".." || *rel.begin() == ".") return "";
     return rel.begin()->string();
+}
+
+// A hardware description file: one under strideroot/platforms, or one with no
+// `use` of its own that declares hardware (a rig next to its program). The
+// hardware resolver reads these together with the program that uses them; they
+// are not compiled as programs.
+bool isHardwareDescriptionFile(const std::string &docUri, ASTNode docTree) {
+    if (!platformFromPath(docUri).empty()) return true;
+    if (!docTree) return false;
+    bool hasUse = false, declaresHardware = false;
+    for (const auto &child : docTree->getChildren()) {
+        if (!child) continue;
+        if (child->getNodeType() == AST::Platform) hasUse = true;
+        if (auto decl = std::dynamic_pointer_cast<DeclarationNode>(child)) {
+            const std::string &t = decl->getEntityType();
+            if (t == "hardwareBoard" || t == "device" || t == "platform" || t == "gpioPin") {
+                declaresHardware = true;
+            }
+        }
+    }
+    return !hasUse && declaresHardware;
+}
+
+// The frameworks a document uses: its `use` lines. A program with none uses
+// Desktop 1.0, as the compiler and the JIT assume, so its declarations
+// (_DesktopFramework, its domains) are in scope.
+std::vector<std::shared_ptr<SystemNode>> usedFrameworks(const std::string &docUri, ASTNode docTree) {
+    std::vector<std::shared_ptr<SystemNode>> systems;
+    if (!docTree) return systems;
+    for (const auto &child : docTree->getChildren()) {
+        if (child && child->getNodeType() == AST::Platform) {
+            systems.push_back(std::static_pointer_cast<SystemNode>(child));
+        }
+    }
+    if (systems.empty() && !isHardwareDescriptionFile(docUri, docTree)) {
+        systems.push_back(std::make_shared<SystemNode>("Desktop", 1, 0, "", 0));
+    }
+    return systems;
+}
+
+// <strideroot>/frameworks/<P>/<version>/platformlib for each framework the document uses.
+std::vector<std::filesystem::path> getPlatformLibDirs(const std::string &docUri, ASTNode docTree) {
+    std::vector<std::filesystem::path> dirs;
+    if (g_strideRoot.empty()) return dirs;
+    std::unordered_set<std::string> seen;
+    for (const auto &sys : usedFrameworks(docUri, docTree)) {
+        std::string pName = sys->platformName();
+        if (pName.empty()) continue;
+        std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
+            ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
+            : "1.0";
+        std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
+        std::string key = pDir.generic_string();
+        if (seen.insert(key).second && std::filesystem::exists(pDir)) {
+            dirs.push_back(pDir);
+        }
+    }
+    return dirs;
 }
 
 // What a program file next to a hardware rig says about it: its `use P ... on X`
@@ -340,7 +376,7 @@ std::vector<std::filesystem::path> getImportSearchDirs(const std::string &docUri
         add(root);
         add(root / "library" / "1.0");
     }
-    for (const auto &pDir : getPlatformLibDirs(docTree)) {
+    for (const auto &pDir : getPlatformLibDirs(docUri, docTree)) {
         add(pDir);
     }
     // Last resort: every platform's hardware folders, for a hardware file no program
@@ -521,27 +557,28 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
             if (!imp->importAlias().empty()) {
                 directNsMap[name].push_back(imp->importAlias());
             }
-        } else if (child->getNodeType() == AST::Platform) {
-            auto sys = std::static_pointer_cast<SystemNode>(child);
-            std::string pName = sys->platformName();
-            if (!pName.empty() && !g_strideRoot.empty()) {
-                std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
-                    ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
-                    : "1.0";
-                std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
-                for (const char *pf : {"Framework.stride", "Domains.stride"}) {
-                    std::filesystem::path fwFile = pDir / pf;
-                    if (std::filesystem::exists(fwFile) && std::filesystem::is_regular_file(fwFile)) {
-                        ASTNode fwTree = parseImportFile(fwFile);
-                        if (fwTree) {
-                            for (const auto &fc : fwTree->getChildren()) {
-                                if (fc->getNodeType() == AST::Declaration || fc->getNodeType() == AST::ArrayDeclaration) {
-                                    addImportedDeclaration(importedTree, fc);
-                                } else if (fc->getNodeType() == AST::Import) {
-                                    auto subImp = std::static_pointer_cast<ImportNode>(fc);
-                                    if (!visited.count(subImp->importName())) {
-                                        queue.push_back(subImp->importName());
-                                    }
+        }
+    }
+
+    for (const auto &sys : usedFrameworks(docUri, docTree)) {
+        std::string pName = sys->platformName();
+        if (!pName.empty() && !g_strideRoot.empty()) {
+            std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
+                ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
+                : "1.0";
+            std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
+            for (const char *pf : {"Framework.stride", "Domains.stride"}) {
+                std::filesystem::path fwFile = pDir / pf;
+                if (std::filesystem::exists(fwFile) && std::filesystem::is_regular_file(fwFile)) {
+                    ASTNode fwTree = parseImportFile(fwFile);
+                    if (fwTree) {
+                        for (const auto &fc : fwTree->getChildren()) {
+                            if (fc->getNodeType() == AST::Declaration || fc->getNodeType() == AST::ArrayDeclaration) {
+                                addImportedDeclaration(importedTree, fc);
+                            } else if (fc->getNodeType() == AST::Import) {
+                                auto subImp = std::static_pointer_cast<ImportNode>(fc);
+                                if (!visited.count(subImp->importName())) {
+                                    queue.push_back(subImp->importName());
                                 }
                             }
                         }
@@ -1150,23 +1187,14 @@ void analyzeDocument(DocumentState &doc) {
         // programs, and resolving them needs the platform of the program that uses them,
         // so they skip this stage: files under strideroot/platforms, and files with no
         // `use` of their own that declare hardware (a rig next to its program).
-        bool isHardwareFile = !platformFromPath(doc.uri).empty();
-        if (!isHardwareFile) {
-            bool hasUse = false, declaresHardware = false;
-            for (const auto &child : doc.tree->getChildren()) {
-                if (!child) continue;
-                if (child->getNodeType() == AST::Platform) hasUse = true;
-                if (auto decl = std::dynamic_pointer_cast<DeclarationNode>(child)) {
-                    const std::string &t = decl->getEntityType();
-                    if (t == "hardwareBoard" || t == "device" || t == "platform" || t == "gpioPin") {
-                        declaresHardware = true;
-                    }
-                }
-            }
-            isHardwareFile = !hasUse && declaresHardware;
-        }
+        bool isHardwareFile = isHardwareDescriptionFile(doc.uri, doc.tree);
         if (!g_strideRoot.empty() && doc.errors.empty() && valTree && !isHardwareFile) {
             try {
+                // A program without `use` runs on Desktop: add the system node the
+                // compiler adds, so the resolver loads Desktop's framework.
+                if (ASTQuery::getSystemNodes(valTree).empty()) {
+                    valTree->addChild(std::make_shared<SystemNode>("Desktop", 1, 0, currentPath.c_str(), 0));
+                }
                 ASTFunctions::preprocess(valTree, nullptr, importPaths, g_strideRoot);
                 CodeResolver resolver(valTree, g_strideRoot);
                 if (safeResolveProcess(&resolver)) {
