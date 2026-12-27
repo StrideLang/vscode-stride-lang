@@ -704,7 +704,9 @@ std::string getWordAtPosition(const std::string &content, int line, int characte
     return getTokenAtPosition(content, line, character).token;
 }
 
-ScopeStack buildScopeStackForPosition(ASTNode root, int targetLine) {
+extern ASTNode g_libraryRootTree;
+
+ScopeStack buildScopeStackForPosition(ASTNode root, int targetLine, ASTNode importedTree = nullptr) {
     ScopeStack stack;
     if (!root) return stack;
 
@@ -747,6 +749,34 @@ ScopeStack buildScopeStackForPosition(ASTNode root, int targetLine) {
     };
 
     traverse(root);
+
+    // A declaration whose schema marks a property providesScope (a functionTest's
+    // target) uses the named declaration's entities and ports by name. Add them for
+    // the top-level declaration that holds targetLine. The named declaration and the
+    // schema usually come from the library or an import, so look there too.
+    ASTNode lookupTree;
+    for (const auto &child : root->getChildren()) {
+        auto decl = std::dynamic_pointer_cast<DeclarationNode>(child);
+        if (!decl) continue;
+        if (decl->getLine() > targetLine ||
+            (decl->getEndLine() >= 0 && decl->getEndLine() < targetLine)) {
+            continue;
+        }
+        if (!lookupTree) {
+            lookupTree = std::make_shared<AST>();
+            for (ASTNode tree : {g_libraryRootTree, importedTree, root}) {
+                if (!tree) continue;
+                for (const auto &c : tree->getChildren()) lookupTree->addChild(c);
+            }
+        }
+        try {
+            for (const auto &provider : ASTQuery::getScopeProviders(decl, stack, lookupTree)) {
+                stack.push_back({ provider, ASTQuery::getCallableMembers(provider) });
+            }
+        } catch (...) {
+            // A half-typed declaration must not break hover or navigation
+        }
+    }
     return stack;
 }
 
@@ -2111,7 +2141,7 @@ void handleHover(const std::string &id, const std::string &uri, int line, int ch
         if (!token.empty()) {
             ScopeStack scopeStack;
             if (it->second.tree) {
-                scopeStack = buildScopeStackForPosition(it->second.tree, line + 1);
+                scopeStack = buildScopeStackForPosition(it->second.tree, line + 1, it->second.importedTree);
             }
 
             if (tokenInfo.precededByDot && !tokenInfo.dotTargetEntity.empty()) {
@@ -2889,7 +2919,7 @@ void handleDefinition(const std::string &id, const std::string &uri, int line, i
         std::string token = tokenInfo.token;
         if (!token.empty()) {
             if (tokenInfo.precededByDoubleColon && !tokenInfo.nsTargetEntity.empty()) {
-                ScopeStack scopeStack = it->second.tree ? buildScopeStackForPosition(it->second.tree, line + 1) : ScopeStack();
+                ScopeStack scopeStack = it->second.tree ? buildScopeStackForPosition(it->second.tree, line + 1, it->second.importedTree) : ScopeStack();
                 std::shared_ptr<DeclarationNode> decl = nullptr;
                 auto nsIt = it->second.importedByNs.find(tokenInfo.nsTargetEntity);
                 if (nsIt != it->second.importedByNs.end() && nsIt->second) {
@@ -3000,7 +3030,7 @@ void handleDefinition(const std::string &id, const std::string &uri, int line, i
 
             if (result == "null") {
                 TokenAtPosition tokenInfo = getTokenAtPosition(it->second.text, line, character);
-                ScopeStack scopeStack = it->second.tree ? buildScopeStackForPosition(it->second.tree, line + 1) : ScopeStack();
+                ScopeStack scopeStack = it->second.tree ? buildScopeStackForPosition(it->second.tree, line + 1, it->second.importedTree) : ScopeStack();
                 std::shared_ptr<DeclarationNode> decl = nullptr;
                 if (tokenInfo.precededByDot && !tokenInfo.dotTargetEntity.empty()) {
                     auto entDecl = findSymbolOrType(tokenInfo.dotTargetEntity, scopeStack, it->second.tree, it->second.importedTree);
