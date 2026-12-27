@@ -659,7 +659,8 @@ function extractSquareBracketBlock(text: string, startIndex: number, maskedText?
 
 function extractTopLevelField(body: string, maskedBody: string, fieldName: string): string | undefined {
     let depth = 0;
-    const headerRegex = new RegExp(`\\b${fieldName}\\s*:`, 'g');
+    // Sticky: test only at i, instead of searching the rest of the body from i.
+    const headerRegex = new RegExp(`\\b${fieldName}\\s*:`, 'y');
     for (let i = 0; i < maskedBody.length; i++) {
         const ch = maskedBody[i];
         if (ch === '{' || ch === '[') {
@@ -719,7 +720,8 @@ function extractTopLevelField(body: string, maskedBody: string, fieldName: strin
 
 function extractTopLevelList(body: string, maskedBody: string, fieldName: string): string[] {
     let depth = 0;
-    const headerRegex = new RegExp(`\\b${fieldName}\\s*:\\s*\\[`, 'g');
+    // Sticky: test only at i, instead of searching the rest of the body from i.
+    const headerRegex = new RegExp(`\\b${fieldName}\\s*:\\s*\\[`, 'y');
     for (let i = 0; i < maskedBody.length; i++) {
         const ch = maskedBody[i];
         if (ch === '{' || ch === '[') {
@@ -757,6 +759,36 @@ function getLineNumber(text: string, charIndex: number, baseLine: number = 1): n
         if (text[i] === '\n') line++;
     }
     return line;
+}
+
+// Line numbers for offsets that mostly increase: each call counts newlines only
+// from the previous offset, so a scan through the text stays linear. An offset
+// behind the previous one recounts from the start.
+class LineCounter {
+    private pos = 0;
+    private line: number;
+    constructor(private readonly text: string, private readonly baseLine: number = 1) {
+        this.line = baseLine;
+    }
+    lineAt(charIndex: number): number {
+        const target = Math.min(charIndex, this.text.length);
+        if (target < this.pos) {
+            this.pos = 0;
+            this.line = this.baseLine;
+        }
+        for (let i = this.pos; i < target; i++) {
+            if (this.text.charCodeAt(i) === 10) this.line++;
+        }
+        this.pos = target;
+        return this.line;
+    }
+}
+
+// Index of the first non-whitespace character at or after `from`.
+function skipWhitespace(text: string, from: number): number {
+    let i = from;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    return i;
 }
 
 // ============================================================================
@@ -952,10 +984,11 @@ function findCallableBodyStart(maskedText: string, startIndex: number): { header
         else if (ch === ']') { if (bracketDepth > 0) bracketDepth--; }
         else if (ch === '{') {
             if (parenDepth === 0 && bracketDepth === 0) {
-                const block = extractBraceBlock(maskedText, i);
+                // Pass maskedText as the mask too, so it isn't re-masked for every header.
+                const block = extractBraceBlock(maskedText, i, maskedText);
                 if (block) {
-                    const after = maskedText.slice(block.endIndex).trimStart();
-                    if (after.startsWith('>>') || after.startsWith('{')) {
+                    const a = skipWhitespace(maskedText, block.endIndex);
+                    if (maskedText.startsWith('>>', a) || maskedText.startsWith('{', a)) {
                         i = block.endIndex;
                         continue;
                     }
@@ -1867,6 +1900,7 @@ function parsePortsFromBlock(blockBody: string, baseLine: number = 1, preMaskedB
     const maskedBody = preMaskedBody || maskCommentsAndStrings(blockBody);
     const ports: PortInfo[] = [];
     const portHeaderRegex = /\b(mainInputPort|mainOutputPort|propertyInputPort|propertyOutputPort|port)\s+([_a-zA-Z0-9]+)(?:\s*\[((?:[^\[\]]|\[[^\]]*\])*)\])?\s*(?=\{)/g;
+    const lines = new LineCounter(blockBody, baseLine);
     let match;
 
     while ((match = portHeaderRegex.exec(maskedBody)) !== null) {
@@ -1877,10 +1911,7 @@ function parsePortsFromBlock(blockBody: string, baseLine: number = 1, preMaskedB
         if (!block) continue;
         const pBody = block.body;
 
-        let pLine = baseLine;
-        for (let i = 0; i < match.index; i++) {
-            if (blockBody[i] === '\n') pLine++;
-        }
+        const pLine = lines.lineAt(match.index);
 
         const blockMatch = /(?:block|entity)\s*:\s*([_a-zA-Z0-9]+)/.exec(pBody);
         const nameMatch = /name\s*:\s*['"]([^'"]+)['"]/.exec(pBody);
@@ -1940,19 +1971,19 @@ function parseLibrarySymbols(text: string, filePath: string, preMaskedText?: str
     const symbols: LibrarySymbol[] = [];
     const ignoredKinds = new Set(['import', 'use', 'version', 'streamRate', 'type', 'typeProperty', 'constrainedList']);
     const wordRegex = /\b([_a-zA-Z0-9]+)\b/g;
+    // Sticky: matches only at the word's own offset, without copying the rest of the text.
+    const stdRegex = /([_a-zA-Z0-9]+)\s+([_a-zA-Z0-9]+)(?:\s*\[((?:[^\[\]]|\[[^\]]*\])*)\])?(?:@\s*[_a-zA-Z0-9]+)?\s*(?=\{)/y;
+    const lines = new LineCounter(text);
     let wMatch;
 
     while ((wMatch = wordRegex.exec(maskedText)) !== null) {
         const word = wMatch[1];
         const idx = wMatch.index;
         if (ignoredKinds.has(word)) continue;
-        const afterWord = maskedText.substring(idx + word.length).trimStart();
-        if (afterWord.startsWith(':') && !afterWord.startsWith('::')) continue;
+        const afterWord = skipWhitespace(maskedText, idx + word.length);
+        if (maskedText.startsWith(':', afterWord) && !maskedText.startsWith('::', afterWord)) continue;
 
-        let line = 1;
-        for (let i = 0; i < idx; i++) {
-            if (text[i] === '\n') line++;
-        }
+        const line = lines.lineAt(idx);
 
         if (word === 'module' || word === 'reaction' || word === 'loop') {
             const callableInfo = findCallableBodyStart(maskedText, idx + word.length);
@@ -1996,9 +2027,8 @@ function parseLibrarySymbols(text: string, filePath: string, preMaskedText?: str
             }
         }
 
-        const stdRegex = /^([_a-zA-Z0-9]+)\s+([_a-zA-Z0-9]+)(?:\s*\[((?:[^\[\]]|\[[^\]]*\])*)\])?(?:@\s*[_a-zA-Z0-9]+)?\s*(?=\{)/;
-        const sub = maskedText.substring(idx);
-        const stdMatch = stdRegex.exec(sub);
+        stdRegex.lastIndex = idx;
+        const stdMatch = stdRegex.exec(maskedText);
         if (stdMatch && stdMatch[1] === word) {
             const kind = stdMatch[1];
             const name = stdMatch[2];
@@ -2088,6 +2118,7 @@ function parseTypesFromText(text: string, filePath?: string, preMaskedText?: str
     const maskedText = preMaskedText || maskCommentsAndStrings(text);
     const types: TypeInfo[] = [];
     const typeHeaderRegex = /\btype\s+(_*[a-zA-Z0-9_]+)\s*(?=\{)/g;
+    const lines = new LineCounter(text);
     let match;
 
     while ((match = typeHeaderRegex.exec(maskedText)) !== null) {
@@ -2099,10 +2130,7 @@ function parseTypesFromText(text: string, filePath?: string, preMaskedText?: str
         const body = block.body;
         const maskedBody = block.maskedBody;
 
-        let line = 1;
-        for (let i = 0; i < match.index; i++) {
-            if (text[i] === '\n') line++;
-        }
+        const line = lines.lineAt(match.index);
 
         const typeName = extractTopLevelField(body, maskedBody, 'typeName');
         const inherits = extractTopLevelList(body, maskedBody, 'inherits');
@@ -2111,6 +2139,7 @@ function parseTypesFromText(text: string, filePath?: string, preMaskedText?: str
 
         const properties: PropertyInfo[] = [];
         const propHeaderRegex = /typeProperty\s*(?:([_a-zA-Z0-9]+)\s*)?(?=\{)/g;
+        const propLines = new LineCounter(body, line);
         let pMatch;
         while ((pMatch = propHeaderRegex.exec(maskedBody)) !== null) {
             const explicitName = pMatch[1];
@@ -2119,10 +2148,7 @@ function parseTypesFromText(text: string, filePath?: string, preMaskedText?: str
             if (!pBlock) continue;
             const pBody = pBlock.body;
 
-            let pLine = line;
-            for (let i = 0; i < pMatch.index; i++) {
-                if (body[i] === '\n') pLine++;
-            }
+            const pLine = propLines.lineAt(pMatch.index);
 
             const nameMatch = /name\s*:\s*(?:["']([^"']+)["']|([_a-zA-Z0-9]+))/.exec(pBody);
             const propName = (nameMatch ? (nameMatch[1] || nameMatch[2]) : undefined) || explicitName || 'property';
