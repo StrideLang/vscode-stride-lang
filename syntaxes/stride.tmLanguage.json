@@ -273,14 +273,6 @@
 				{
 					"name": "keyword.control.import.stride",
 					"match": "\\b(import|use|version|with|as|for|in|feature)\\b"
-				},
-				{
-					"name": "keyword.other.stride",
-					"match": "\\b(streamRate)\\b"
-				},
-				{
-					"name": "keyword.operator.logical.word.stride",
-					"match": "\\b(and|or|not)\\b"
 				}
 			]
 		},

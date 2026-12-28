@@ -1969,7 +1969,7 @@ function parsePortsFromBlock(blockBody: string, baseLine: number = 1, preMaskedB
 function parseLibrarySymbols(text: string, filePath: string, preMaskedText?: string): LibrarySymbol[] {
     const maskedText = preMaskedText || maskCommentsAndStrings(text);
     const symbols: LibrarySymbol[] = [];
-    const ignoredKinds = new Set(['import', 'use', 'version', 'streamRate', 'type', 'typeProperty', 'constrainedList']);
+    const ignoredKinds = new Set(['import', 'use', 'version', 'type', 'typeProperty', 'constrainedList']);
     const wordRegex = /\b([_a-zA-Z0-9]+)\b/g;
     // Sticky: matches only at the word's own offset, without copying the rest of the text.
     const stdRegex = /([_a-zA-Z0-9]+)\s+([_a-zA-Z0-9]+)(?:\s*\[((?:[^\[\]]|\[[^\]]*\])*)\])?(?:@\s*[_a-zA-Z0-9]+)?\s*(?=\{)/y;
@@ -4177,8 +4177,8 @@ function registerFallbackProviders(context: ExtensionContext) {
 
             const tokenRegex = /\b(_*[a-zA-Z0-9]+)\b/g;
             const ignoredWords = new Set([
-                'import', 'use', 'version', 'with', 'as', 'for', 'in', 'streamRate',
-                'and', 'or', 'not', 'on', 'off', 'none', 'true', 'false',
+                'import', 'use', 'version', 'with', 'as', 'for', 'in',
+                'on', 'off', 'none', 'true', 'false',
                 'signal', 'switch', 'trigger', 'mainInputPort', 'mainOutputPort',
                 'propertyInputPort', 'propertyOutputPort', 'port', 'typeProperty',
                 'module', 'reaction', 'loop', 'state', 'transition', 'action', 'type',
@@ -4382,7 +4382,7 @@ function registerFallbackProviders(context: ExtensionContext) {
                 'state', 'transition', 'action', 'platformModule', 'signal', 'switch', 'trigger', 'alias',
                 'feature', '@with', '@force',
                 'mainInputPort', 'mainOutputPort', 'propertyInputPort', 'propertyOutputPort',
-                'import', 'use', 'version', 'streamRate', 'in', 'on', 'off', 'none',
+                'import', 'use', 'version', 'in', 'on', 'off', 'none',
                 'Int', 'UInt', 'Real', 'Size', 'Int8', 'Int16', 'Int32', 'Int64',
                 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'Float32', 'Float64', 'Switch', 'String',
                 '_NumericTypes', '_IntegerTypes', '_FloatTypes', '_DataTypes',
@@ -4562,7 +4562,7 @@ function registerFallbackProviders(context: ExtensionContext) {
         }
 
         // 2. Validate Declarations (Unknown Type, Invalid Properties, Mutual Exclusivity) on MASKED text
-        const ignoredKeywords = new Set(['import', 'use', 'version', 'streamRate']);
+        const ignoredKeywords = new Set(['import', 'use', 'version']);
         const vWordRegex = /\b([_a-zA-Z0-9]+)\b/g;
         let vMatch;
 

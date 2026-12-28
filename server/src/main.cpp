@@ -2827,7 +2827,6 @@ void handleCompletion(const std::string &id, const std::string &uri = "", int li
         {"use", 14, "Use Directive"},
         {"as", 14, "Namespace Alias Keyword"},
         {"version", 14, "Version Directive"},
-        {"streamRate", 14, "Stream Rate Directive"},
         {"in", 14, "Iteration Keyword"},
         {"on", 14, "Boolean True / Active Literal"},
         {"off", 14, "Boolean False / Inactive Literal"},
