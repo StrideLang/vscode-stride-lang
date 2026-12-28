@@ -203,18 +203,52 @@ std::vector<std::shared_ptr<SystemNode>> usedFrameworks(const std::string &docUr
     return systems;
 }
 
-// <strideroot>/frameworks/<P>/<version>/platformlib for each framework the document uses.
+ASTNode parseImportFile(const std::filesystem::path &file);
+
+// The platformlib directory of the framework a `use` line selects. `use P` names
+// a platform: <strideroot>/platforms/P/Platform.stride says which framework it
+// runs (`framework: "STM32"` for STM32F7) and its frameworkVersion (1.0 if not
+// given), as the compiler reads it. A `use` with no platform definition names
+// the framework itself, at the version the line gives.
+std::filesystem::path platformLibDir(const std::shared_ptr<SystemNode> &sys) {
+    namespace fs = std::filesystem;
+    std::string pName = sys->platformName();
+    if (pName.empty() || g_strideRoot.empty()) return {};
+    std::string framework = pName;
+    std::string version = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
+        ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
+        : "1.0";
+    std::error_code ec;
+    fs::path platformFile = fs::path(g_strideRoot) / "platforms" / pName / "Platform.stride";
+    if (fs::is_regular_file(platformFile, ec)) {
+        if (ASTNode tree = parseImportFile(platformFile)) {
+            for (const auto &child : tree->getChildren()) {
+                auto decl = std::dynamic_pointer_cast<DeclarationNode>(child);
+                if (!decl || decl->getEntityType() != "platform" || decl->getName() != pName) continue;
+                auto fw = decl->getPropertyValue("framework");
+                if (fw && fw->getNodeType() == AST::String) {
+                    framework = std::static_pointer_cast<ValueNode>(fw)->getStringValue();
+                    version = "1.0";
+                    auto fwVer = decl->getPropertyValue("frameworkVersion");
+                    if (fwVer && fwVer->getNodeType() == AST::String) {
+                        version = std::static_pointer_cast<ValueNode>(fwVer)->getStringValue();
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return fs::path(g_strideRoot) / "frameworks" / framework / version / "platformlib";
+}
+
+// The platformlib directory of each framework the document uses.
 std::vector<std::filesystem::path> getPlatformLibDirs(const std::string &docUri, ASTNode docTree) {
     std::vector<std::filesystem::path> dirs;
     if (g_strideRoot.empty()) return dirs;
     std::unordered_set<std::string> seen;
     for (const auto &sys : usedFrameworks(docUri, docTree)) {
-        std::string pName = sys->platformName();
-        if (pName.empty()) continue;
-        std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
-            ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
-            : "1.0";
-        std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
+        std::filesystem::path pDir = platformLibDir(sys);
+        if (pDir.empty()) continue;
         std::string key = pDir.generic_string();
         if (seen.insert(key).second && std::filesystem::exists(pDir)) {
             dirs.push_back(pDir);
@@ -573,12 +607,8 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
     }
 
     for (const auto &sys : usedFrameworks(docUri, docTree)) {
-        std::string pName = sys->platformName();
-        if (!pName.empty() && !g_strideRoot.empty()) {
-            std::string verStr = (sys->majorVersion() >= 0 && sys->minorVersion() >= 0)
-                ? (std::to_string(sys->majorVersion()) + "." + std::to_string(sys->minorVersion()))
-                : "1.0";
-            std::filesystem::path pDir = std::filesystem::path(g_strideRoot) / "frameworks" / pName / verStr / "platformlib";
+        std::filesystem::path pDir = platformLibDir(sys);
+        if (!pDir.empty()) {
             for (const char *pf : {"Framework.stride", "Domains.stride"}) {
                 std::filesystem::path fwFile = pDir / pf;
                 if (std::filesystem::exists(fwFile) && std::filesystem::is_regular_file(fwFile)) {
