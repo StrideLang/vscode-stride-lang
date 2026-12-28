@@ -529,6 +529,18 @@ void addOverlayMembers(ASTNode docTree, ASTNode importedTree) {
     }
 }
 
+// The file an import names, relative to a search directory: `import Control::Pid`
+// is Control/Pid.stride, as the compiler's library finds it.
+std::string importRelativePath(const std::shared_ptr<ImportNode> &imp) {
+    std::string path = ASTQuery::getImportPath(imp);
+    size_t pos = 0;
+    while ((pos = path.find("::", pos)) != std::string::npos) {
+        path.replace(pos, 2, "/");
+        pos += 1;
+    }
+    return path;
+}
+
 void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode importedTree,
                             std::map<std::string, ASTNode> *importedByNs = nullptr) {
     if (!docTree || !importedTree) return;
@@ -551,9 +563,9 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
     for (const auto &child : docTree->getChildren()) {
         if (child->getNodeType() == AST::Import) {
             auto imp = std::static_pointer_cast<ImportNode>(child);
-            std::string name = imp->importName();
+            std::string name = importRelativePath(imp);
             queue.push_back(name);
-            directNsMap[name].push_back(name);
+            directNsMap[name].push_back(imp->importName());
             if (!imp->importAlias().empty()) {
                 directNsMap[name].push_back(imp->importAlias());
             }
@@ -577,8 +589,8 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
                                 addImportedDeclaration(importedTree, fc);
                             } else if (fc->getNodeType() == AST::Import) {
                                 auto subImp = std::static_pointer_cast<ImportNode>(fc);
-                                if (!visited.count(subImp->importName())) {
-                                    queue.push_back(subImp->importName());
+                                if (!visited.count(importRelativePath(subImp))) {
+                                    queue.push_back(importRelativePath(subImp));
                                 }
                             }
                         }
@@ -595,35 +607,54 @@ void loadImportsForDocument(const std::string &docUri, ASTNode docTree, ASTNode 
         if (visited.count(impName)) continue;
         visited.insert(impName);
 
-        std::filesystem::path foundPath;
+        // As the compiler's library loads an import: in the first search directory
+        // that has either, the file <path>.stride and the files of the directory
+        // <path>/ whose names start with a capital (a package spread over a folder,
+        // like Dsp::Filters).
+        std::vector<std::filesystem::path> foundFiles;
         for (const auto &dir : searchDirs) {
+            std::error_code ec;
             std::filesystem::path cand = dir / (impName + ".stride");
-            if (std::filesystem::exists(cand) && std::filesystem::is_regular_file(cand)) {
-                foundPath = cand;
-                break;
-            }
-        }
-
-        if (foundPath.empty()) continue;
-
-        ASTNode impTree = parseImportFile(foundPath);
-
-        if (impTree) {
-            if (importedByNs) {
-                auto nsIt = directNsMap.find(impName);
-                if (nsIt != directNsMap.end()) {
-                    for (const auto &ns : nsIt->second) {
-                        (*importedByNs)[ns] = impTree;
+            std::filesystem::path candDir = dir / impName;
+            bool fileExists = std::filesystem::is_regular_file(cand, ec);
+            bool dirExists = std::filesystem::is_directory(candDir, ec);
+            if (!fileExists && !dirExists) continue;
+            if (fileExists) foundFiles.push_back(cand);
+            if (dirExists) {
+                std::vector<std::filesystem::path> dirFiles;
+                for (const auto &entry : std::filesystem::directory_iterator(candDir, ec)) {
+                    std::string stem = entry.path().stem().string();
+                    if (entry.is_regular_file(ec) && entry.path().extension() == ".stride" &&
+                        !stem.empty() && std::isupper(static_cast<unsigned char>(stem[0]))) {
+                        dirFiles.push_back(entry.path());
                     }
                 }
+                std::sort(dirFiles.begin(), dirFiles.end());
+                foundFiles.insert(foundFiles.end(), dirFiles.begin(), dirFiles.end());
             }
-            for (const auto &child : impTree->getChildren()) {
-                if (child->getNodeType() == AST::Declaration || child->getNodeType() == AST::ArrayDeclaration) {
-                    addImportedDeclaration(importedTree, child);
-                } else if (child->getNodeType() == AST::Import) {
-                    auto subImp = std::static_pointer_cast<ImportNode>(child);
-                    if (!visited.count(subImp->importName())) {
-                        queue.push_back(subImp->importName());
+            break;
+        }
+
+        for (const auto &foundPath : foundFiles) {
+            ASTNode impTree = parseImportFile(foundPath);
+
+            if (impTree) {
+                if (importedByNs && foundPath == foundFiles.front()) {
+                    auto nsIt = directNsMap.find(impName);
+                    if (nsIt != directNsMap.end()) {
+                        for (const auto &ns : nsIt->second) {
+                            (*importedByNs)[ns] = impTree;
+                        }
+                    }
+                }
+                for (const auto &child : impTree->getChildren()) {
+                    if (child->getNodeType() == AST::Declaration || child->getNodeType() == AST::ArrayDeclaration) {
+                        addImportedDeclaration(importedTree, child);
+                    } else if (child->getNodeType() == AST::Import) {
+                        auto subImp = std::static_pointer_cast<ImportNode>(child);
+                        if (!visited.count(importRelativePath(subImp))) {
+                            queue.push_back(importRelativePath(subImp));
+                        }
                     }
                 }
             }
@@ -1115,6 +1146,32 @@ void analyzeDocument(DocumentState &doc) {
             } catch (...) {
                 // Safety catch
             }
+        }
+
+        // Qualified names reach a declaration through an import: `Pid::Pid` after
+        // `import Control::Pid as Pid` names the Pid of package Control::Pid. The
+        // compiler rewrites such qualifiers to the package path while it inserts
+        // library objects; do the same here so validation finds the declaration.
+        if (valTree && doc.importedTree) {
+            std::map<std::string, std::vector<ASTNode>> objects;
+            objects[""] = doc.importedTree->getChildren();
+            std::function<void(const ASTNode &)> canonicalize = [&](const ASTNode &node) {
+                if (!node) return;
+                const auto type = node->getNodeType();
+                if (type == AST::Import || type == AST::Platform) return;
+                if ((type == AST::Function || type == AST::Entity || type == AST::Array) &&
+                    !node->getNamespaceList().empty()) {
+                    try {
+                        ASTFunctions::canonicalizeQualifier(node, nullptr, valTree, objects);
+                    } catch (...) {
+                    }
+                }
+                if (type == AST::Property) {
+                    canonicalize(std::static_pointer_cast<PropertyNode>(node)->getValue());
+                }
+                for (const auto &child : node->getChildren()) canonicalize(child);
+            };
+            for (const auto &child : valTree->getChildren()) canonicalize(child);
         }
 
         // Build combined tree with standard library, imported library, and document symbols
@@ -2637,7 +2694,7 @@ void handleCompletion(const std::string &id, const std::string &uri = "", int li
                 if (child->getNodeType() == AST::Import) {
                     auto imp = std::static_pointer_cast<ImportNode>(child);
                     if (imp->importAlias() == nsName || imp->importName() == nsName) {
-                        targetImport = imp->importName();
+                        targetImport = importRelativePath(imp);
                         break;
                     }
                 }
